@@ -29,9 +29,12 @@
             "problemMatcher": []
         },
         {
-            "label": "Maven: Build All Microservices",
+            "label": "Maven: Build Backend",
             "type": "shell",
-            "command": "mvn clean install -DskipTests",
+            "command": "./mvnw clean package -DskipTests",
+            "options": {
+                "cwd": "${workspaceFolder}/backend"
+            },
             "group": {
                 "kind": "build",
                 "isDefault": true
@@ -39,16 +42,22 @@
             "problemMatcher": "$msCompile"
         },
         {
-            "label": "Maven: Compile All",
+            "label": "Maven: Compile Backend",
             "type": "shell",
-            "command": "mvn compile",
+            "command": "./mvnw compile test-compile",
+            "options": {
+                "cwd": "${workspaceFolder}/backend"
+            },
             "group": "build",
             "problemMatcher": "$msCompile"
         },
         {
-            "label": "Maven: Run Tests",
+            "label": "Maven: Run Security Unit Tests",
             "type": "shell",
-            "command": "mvn test",
+            "command": "./mvnw test -Dtest=AuthLoginResilienceTest",
+            "options": {
+                "cwd": "${workspaceFolder}/backend"
+            },
             "group": "test",
             "problemMatcher": "$msCompile"
         }

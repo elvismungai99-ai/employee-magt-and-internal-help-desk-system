@@ -1,5 +1,6 @@
 package com.leavemgt.notification.service;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.leavemgt.platform.entity.Notification;
 import com.leavemgt.platform.entity.NotificationChannel;
 import lombok.extern.slf4j.Slf4j;
@@ -9,11 +10,13 @@ import org.springframework.mail.SimpleMailMessage;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.stereotype.Service;
 
+import java.net.InetAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 @Service
@@ -22,6 +25,7 @@ public class NotificationSender {
 
     private final AtomicBoolean simulateFailure = new AtomicBoolean(false);
     private final ObjectProvider<JavaMailSender> mailSenderProvider;
+    private final ObjectMapper objectMapper;
     private final HttpClient httpClient;
 
     @Value("${app.notification.from-email:noreply@leavemgt.local}")
@@ -33,8 +37,9 @@ public class NotificationSender {
     @Value("${app.notification.webhook-url:}")
     private String genericWebhookUrl;
 
-    public NotificationSender(ObjectProvider<JavaMailSender> mailSenderProvider) {
+    public NotificationSender(ObjectProvider<JavaMailSender> mailSenderProvider, ObjectMapper objectMapper) {
         this.mailSenderProvider = mailSenderProvider;
+        this.objectMapper = objectMapper;
         this.httpClient = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(5))
                 .build();
@@ -85,12 +90,10 @@ public class NotificationSender {
         } else if (notification.getChannel() == NotificationChannel.SLACK) {
             if (slackWebhookUrl != null && !slackWebhookUrl.isBlank()) {
                 try {
-                    String escapedMsg = notification.getMessage()
-                            .replace("\"", "\\\"")
-                            .replace("\n", "\\n");
-                    String jsonBody = "{\"text\":\"" + escapedMsg + "\"}";
+                    URI targetUri = validateWebhookUri(slackWebhookUrl);
+                    String jsonBody = objectMapper.writeValueAsString(Map.of("text", notification.getMessage() != null ? notification.getMessage() : ""));
                     HttpRequest request = HttpRequest.newBuilder()
-                            .uri(URI.create(slackWebhookUrl))
+                            .uri(targetUri)
                             .header("Content-Type", "application/json")
                             .timeout(Duration.ofSeconds(10))
                             .POST(HttpRequest.BodyPublishers.ofString(jsonBody))
@@ -114,13 +117,14 @@ public class NotificationSender {
         } else if (notification.getChannel() == NotificationChannel.WEBHOOK) {
             if (genericWebhookUrl != null && !genericWebhookUrl.isBlank()) {
                 try {
-                    String escapedMsg = notification.getMessage()
-                            .replace("\"", "\\\"")
-                            .replace("\n", "\\n");
-                    String jsonBody = String.format("{\"recipient\":\"%s\",\"message\":\"%s\",\"channel\":\"WEBHOOK\"}",
-                            recipientEmail != null ? recipientEmail : "SYSTEM", escapedMsg);
+                    URI targetUri = validateWebhookUri(genericWebhookUrl);
+                    String jsonBody = objectMapper.writeValueAsString(Map.of(
+                            "recipient", recipientEmail != null ? recipientEmail : "SYSTEM",
+                            "message", notification.getMessage() != null ? notification.getMessage() : "",
+                            "channel", "WEBHOOK"
+                    ));
                     HttpRequest request = HttpRequest.newBuilder()
-                            .uri(URI.create(genericWebhookUrl))
+                            .uri(targetUri)
                             .header("Content-Type", "application/json")
                             .timeout(Duration.ofSeconds(10))
                             .POST(HttpRequest.BodyPublishers.ofString(jsonBody))
@@ -147,5 +151,22 @@ public class NotificationSender {
                     recipientEmail != null ? recipientEmail : "SYSTEM",
                     notification.getMessage());
         }
+    }
+
+    private URI validateWebhookUri(String rawUrl) throws Exception {
+        URI uri = URI.create(rawUrl.trim());
+        String scheme = uri.getScheme();
+        if (scheme == null || !"https".equalsIgnoreCase(scheme)) {
+            throw new IllegalArgumentException("Webhook URL must use HTTPS");
+        }
+        String host = uri.getHost();
+        if (host == null || host.isBlank()) {
+            throw new IllegalArgumentException("Webhook URL must specify a valid host");
+        }
+        InetAddress addr = InetAddress.getByName(host);
+        if (addr.isAnyLocalAddress() || addr.isLoopbackAddress() || addr.isLinkLocalAddress() || addr.isSiteLocalAddress()) {
+            throw new IllegalArgumentException("Webhook target resolves to a disallowed private or loopback network address");
+        }
+        return uri;
     }
 }

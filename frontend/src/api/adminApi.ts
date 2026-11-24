@@ -75,6 +75,20 @@ export const adminApi = {
     return res.data.data;
   },
 
+  unlockUser: async (id: string, reactivate: boolean = true): Promise<UserProfile> => {
+    const res = await apiClient.post<ApiResponse<UserProfile>>(`/api/identity/users/${id}/unlock`, {
+      reactivate,
+    });
+    return res.data.data;
+  },
+
+  resetUserPassword: async (id: string, newPassword: string): Promise<UserProfile> => {
+    const res = await apiClient.post<ApiResponse<UserProfile>>(`/api/identity/users/${id}/reset-password`, {
+      newPassword,
+    });
+    return res.data.data;
+  },
+
   triggerYearEndCarryover: async (year?: number): Promise<any> => {
     const payload = year ? { year } : {};
     const res = await apiClient.post<ApiResponse<any>>('/api/admin/jobs/year-end-carryover/trigger', payload);

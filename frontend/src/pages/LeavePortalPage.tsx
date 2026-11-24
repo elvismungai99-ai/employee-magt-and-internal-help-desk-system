@@ -1248,10 +1248,14 @@ export const LeavePortalPage: React.FC = () => {
                   {/* Badges / Icons for Bookmarks, Notes, Holidays */}
                   <div className="flex items-center gap-1 shrink-0">
                     {dayItem.annotation?.isBookmarked && (
-                      <Bookmark className="h-3 w-3 fill-amber-500 text-amber-500 shrink-0" title="Bookmarked Date" />
+                      <span title="Bookmarked Date" className="inline-flex">
+                        <Bookmark className="h-3 w-3 fill-amber-500 text-amber-500 shrink-0" />
+                      </span>
                     )}
                     {dayItem.annotation?.note && (
-                      <StickyNote className="h-3 w-3 text-teal-700 shrink-0" title={`Note: ${dayItem.annotation.note}`} />
+                      <span title={`Note: ${dayItem.annotation.note}`} className="inline-flex">
+                        <StickyNote className="h-3 w-3 text-teal-700 shrink-0" />
+                      </span>
                     )}
                     {dayItem.holidayInfo.isHoliday && (
                       <span className="h-2 w-2 rounded-full bg-rose-500 shrink-0" title={dayItem.holidayInfo.holidayName} />

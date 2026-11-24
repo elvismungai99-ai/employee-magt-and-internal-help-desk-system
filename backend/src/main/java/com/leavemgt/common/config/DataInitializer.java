@@ -79,6 +79,9 @@ public class DataInitializer implements CommandLineRunner {
     @org.springframework.beans.factory.annotation.Value("${app.admin.phone:}")
     private String adminPhone;
 
+    @org.springframework.beans.factory.annotation.Value("${app.org-domain:organization.local}")
+    private String orgDomain;
+
     public DataInitializer(RoleRepository roleRepository,
                            PermissionRepository permissionRepository,
                            DepartmentRepository departmentRepository,
@@ -158,6 +161,26 @@ public class DataInitializer implements CommandLineRunner {
                 jdbcTemplate.execute(sql);
             } catch (Exception e) {
                 log.debug("Schema creation skipped: {}", e.getMessage());
+            }
+        }
+
+        // Identity domain safety patches (prevents login 500s on legacy or partial schemas)
+        String[] identityPatches = {
+                "CREATE TABLE IF NOT EXISTS identity.refresh_tokens (" +
+                        "id UUID PRIMARY KEY DEFAULT gen_random_uuid(), " +
+                        "user_id UUID NOT NULL, " +
+                        "token_hash VARCHAR(255) NOT NULL UNIQUE, " +
+                        "expires_at TIMESTAMPTZ NOT NULL, " +
+                        "revoked_at TIMESTAMPTZ, " +
+                        "created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP)",
+                "UPDATE identity.reporting_hierarchy SET relationship_type = 'DOTTED_LINE' WHERE relationship_type = 'DOTTED'"
+        };
+
+        for (String sql : identityPatches) {
+            try {
+                jdbcTemplate.execute(sql);
+            } catch (Exception e) {
+                log.debug("Identity schema patch skipped: {}", e.getMessage());
             }
         }
 
@@ -428,18 +451,26 @@ public class DataInitializer implements CommandLineRunner {
             return null;
         }
 
-        Optional<User> existing = userRepository.findByEmail(adminEmail);
+        String normalizedAdminEmail = adminEmail.toLowerCase().trim();
+        Optional<User> existing = userRepository.findByEmailIgnoreCase(normalizedAdminEmail);
         if (existing.isPresent()) {
             return existing.get();
         }
 
+        String empCode = (adminEmployeeCode != null && !adminEmployeeCode.isBlank())
+                ? adminEmployeeCode.trim()
+                : "EMP-" + (10000 + new java.security.SecureRandom().nextInt(90000));
+        while (userRepository.existsByEmployeeCode(empCode)) {
+            empCode = "EMP-" + (10000 + new java.security.SecureRandom().nextInt(90000));
+        }
+
         User admin = User.builder()
-                .employeeCode(adminEmployeeCode)
-                .email(adminEmail)
+                .employeeCode(empCode)
+                .email(normalizedAdminEmail)
                 .passwordHash(passwordEncoder.encode(adminPassword))
-                .firstName(adminFirstName)
-                .lastName(adminLastName)
-                .jobTitle(adminJobTitle)
+                .firstName((adminFirstName != null && !adminFirstName.isBlank()) ? adminFirstName.trim() : "HR")
+                .lastName((adminLastName != null && !adminLastName.isBlank()) ? adminLastName.trim() : "Administrator")
+                .jobTitle((adminJobTitle != null && !adminJobTitle.isBlank()) ? adminJobTitle.trim() : "HR Administrator")
                 .phone(adminPhone)
                 .department(hrDept)
                 .status("ACTIVE")
@@ -447,7 +478,7 @@ public class DataInitializer implements CommandLineRunner {
                 .build();
 
         User saved = userRepository.save(admin);
-        log.info("Default HR Admin user created: {}", adminEmail);
+        log.info("Default HR Admin user created: {}", normalizedAdminEmail);
         return saved;
     }
 
@@ -557,12 +588,13 @@ public class DataInitializer implements CommandLineRunner {
             log.warn("Ticket sequence creation check returned: {}", e.getMessage());
         }
 
-        // 1. Support Queues
+        // 1. Support Queues (email aliases parameterized via app.org-domain)
+        String domain = (orgDomain != null && !orgDomain.isBlank()) ? orgDomain.trim() : "organization.local";
         List<QueueDefinition> queueDefs = List.of(
-                new QueueDefinition("Tier 1 Support", "General helpdesk triage and Tier 1 customer queries", "tier1-support@company.com"),
-                new QueueDefinition("IT Networks & Infrastructure", "Core networks, VPN, Wi-Fi, and connectivity", "networks@company.com"),
-                new QueueDefinition("Hardware Support", "Laptops, monitors, peripherals, and repair", "hardware@company.com"),
-                new QueueDefinition("Access & Identity Management", "Single sign-on, account provisioning, and access permissions", "access-mgmt@company.com")
+                new QueueDefinition("Tier 1 Support", "General helpdesk triage and Tier 1 customer queries", "tier1-support@" + domain),
+                new QueueDefinition("IT Networks & Infrastructure", "Core networks, VPN, Wi-Fi, and connectivity", "networks@" + domain),
+                new QueueDefinition("Hardware Support", "Laptops, monitors, peripherals, and repair", "hardware@" + domain),
+                new QueueDefinition("Access & Identity Management", "Single sign-on, account provisioning, and access permissions", "access-mgmt@" + domain)
         );
         for (QueueDefinition def : queueDefs) {
             if (!supportQueueRepository.existsByName(def.name())) {
@@ -630,7 +662,7 @@ public class DataInitializer implements CommandLineRunner {
             cannedResponseRepository.save(CannedResponse.builder()
                     .title("VPN Connection Troubleshooting")
                     .shortcut("#vpn-fix")
-                    .content("Please verify your MFA token has not expired. Restart the OpenVPN client and reconnect to vpn.company.com. If the handshake fails, clear your DNS cache with 'ipconfig /flushdns' and retry.")
+                    .content("Please verify your MFA token has not expired. Restart your VPN client and reconnect to the organization VPN gateway. If the handshake fails, flush your local DNS cache and retry.")
                     .category(itCat)
                     .build());
 

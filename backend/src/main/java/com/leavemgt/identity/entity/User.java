@@ -71,6 +71,9 @@ public class User {
     private Set<Role> roles = new HashSet<>();
 
     public String getFullName() {
-        return firstName + " " + lastName;
+        String first = firstName != null ? firstName.trim() : "";
+        String last = lastName != null ? lastName.trim() : "";
+        String combined = (first + " " + last).trim();
+        return combined.isEmpty() ? (email != null ? email : "User") : combined;
     }
 }

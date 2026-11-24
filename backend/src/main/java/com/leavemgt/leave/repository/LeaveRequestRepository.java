@@ -52,6 +52,8 @@ public interface LeaveRequestRepository extends JpaRepository<LeaveRequest, UUID
 
     List<LeaveRequest> findAllByStatusOrderByCreatedAtDesc(LeaveRequestStatus status);
 
+    java.util.Optional<LeaveRequest> findFirstByAttachmentUrlContaining(String fileName);
+
     @org.springframework.data.jpa.repository.Modifying
     @org.springframework.transaction.annotation.Transactional
     @org.springframework.data.jpa.repository.Query("DELETE FROM LeaveRequest lr WHERE lr.user.id IN :userIds")

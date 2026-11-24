@@ -38,11 +38,13 @@ export const LoginPage: React.FC = () => {
       await login({ email, password }, rememberMe);
       navigate('/', { replace: true });
     } catch (err: any) {
-      if (!err.response || err.code === 'ERR_NETWORK' || err.response?.status === 502 || err.response?.status === 503) {
-        setError('Unable to reach the server. The backend cloud instance may be spinning up from sleep (Render free tier takes 30-50s to wake up). Please wait a moment and try again.');
+      const serverMsg = err.response?.data?.message;
+      if (serverMsg && typeof serverMsg === 'string') {
+        setError(serverMsg);
+      } else if (!err.response || err.code === 'ERR_NETWORK' || err.response?.status === 502 || err.response?.status === 503) {
+        setError('Unable to reach the authentication server. The backend service may be offline or still starting up. Please wait a moment and try again.');
       } else {
-        const msg = err.response?.data?.message || err.message || 'Authentication failed. Please verify your email and password.';
-        setError(msg);
+        setError(err.message || 'Authentication failed. Please verify your email and password.');
       }
     } finally {
       setIsSubmitting(false);

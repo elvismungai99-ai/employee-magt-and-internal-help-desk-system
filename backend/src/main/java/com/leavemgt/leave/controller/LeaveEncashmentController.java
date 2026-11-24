@@ -50,6 +50,7 @@ public class LeaveEncashmentController {
     }
 
     @GetMapping("/pending")
+    @org.springframework.security.access.prepost.PreAuthorize("hasAnyAuthority('ROLE_HR_ADMIN', 'HR_ADMIN')")
     public ResponseEntity<ApiResponse<List<LeaveEncashmentResponse>>> getPendingRequests(Authentication authentication) {
         UUID callerId = extractUserId(authentication);
         if (callerId == null) {
@@ -61,6 +62,7 @@ public class LeaveEncashmentController {
     }
 
     @GetMapping("/all")
+    @org.springframework.security.access.prepost.PreAuthorize("hasAnyAuthority('ROLE_HR_ADMIN', 'HR_ADMIN')")
     public ResponseEntity<ApiResponse<List<LeaveEncashmentResponse>>> getAllRequests(Authentication authentication) {
         UUID callerId = extractUserId(authentication);
         if (callerId == null) {

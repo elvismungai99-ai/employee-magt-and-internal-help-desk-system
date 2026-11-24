@@ -1,5 +1,7 @@
 package com.leavemgt.identity.service;
 
+import com.leavemgt.common.security.LoginRateLimiter;
+import com.leavemgt.common.security.RefreshTokenService;
 import com.leavemgt.identity.dto.CreateUserRequest;
 import com.leavemgt.identity.dto.UserProfileResponse;
 import com.leavemgt.identity.entity.*;
@@ -8,6 +10,7 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.security.SecureRandom;
 import java.time.LocalDate;
 import java.util.*;
 import java.util.stream.Collectors;
@@ -21,19 +24,29 @@ public class UserService {
     private final ReportingHierarchyRepository hierarchyRepository;
     private final PasswordEncoder passwordEncoder;
     private final com.leavemgt.leave.service.LeaveBalanceService leaveBalanceService;
+    private final LoginRateLimiter loginRateLimiter;
+    private final RefreshTokenService refreshTokenService;
+    private final SecureRandom secureRandom = new SecureRandom();
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.leavemgt.platform.service.AuditLogService auditLogService;
 
     public UserService(UserRepository userRepository,
                        RoleRepository roleRepository,
                        DepartmentRepository departmentRepository,
                        ReportingHierarchyRepository hierarchyRepository,
                        PasswordEncoder passwordEncoder,
-                       com.leavemgt.leave.service.LeaveBalanceService leaveBalanceService) {
+                       com.leavemgt.leave.service.LeaveBalanceService leaveBalanceService,
+                       LoginRateLimiter loginRateLimiter,
+                       RefreshTokenService refreshTokenService) {
         this.userRepository = userRepository;
         this.roleRepository = roleRepository;
         this.departmentRepository = departmentRepository;
         this.hierarchyRepository = hierarchyRepository;
         this.passwordEncoder = passwordEncoder;
         this.leaveBalanceService = leaveBalanceService;
+        this.loginRateLimiter = loginRateLimiter;
+        this.refreshTokenService = refreshTokenService;
     }
 
     @Transactional(readOnly = true)
@@ -46,7 +59,8 @@ public class UserService {
 
     @Transactional
     public UserProfileResponse createUserByAdmin(CreateUserRequest request) {
-        if (userRepository.existsByEmail(request.getEmail().toLowerCase().trim())) {
+        String normalizedEmail = request.getEmail().toLowerCase().trim();
+        if (userRepository.existsByEmailIgnoreCase(normalizedEmail)) {
             throw new IllegalArgumentException("Email already in use");
         }
 
@@ -61,16 +75,16 @@ public class UserService {
 
         String employeeCode = request.getEmployeeCode();
         if (employeeCode == null || employeeCode.isBlank()) {
-            employeeCode = "EMP-" + (10000 + new Random().nextInt(90000));
+            employeeCode = "EMP-" + (10000 + secureRandom.nextInt(90000));
             while (userRepository.existsByEmployeeCode(employeeCode)) {
-                employeeCode = "EMP-" + (10000 + new Random().nextInt(90000));
+                employeeCode = "EMP-" + (10000 + secureRandom.nextInt(90000));
             }
         }
 
         User user = User.builder()
                 .firstName(request.getFirstName())
                 .lastName(request.getLastName())
-                .email(request.getEmail().toLowerCase().trim())
+                .email(normalizedEmail)
                 .passwordHash(passwordEncoder.encode(request.getPassword()))
                 .employeeCode(employeeCode)
                 .jobTitle(request.getJobTitle() != null ? request.getJobTitle() : request.getRoleName())
@@ -217,9 +231,77 @@ public class UserService {
         return mapToUserProfileResponse(savedUser);
     }
 
+    @Transactional
+    public UserProfileResponse unlockUserAccount(UUID userId, boolean reactivate, UUID adminUserId) {
+        User user = userRepository.findById(userId)
+                .orElseThrow(() -> new IllegalArgumentException("User not found with ID: " + userId));
+
+        loginRateLimiter.resetForEmail(user.getEmail());
+
+        String previousStatus = user.getStatus();
+        if (reactivate && !"ACTIVE".equalsIgnoreCase(previousStatus) && !"PENDING_APPROVAL".equalsIgnoreCase(previousStatus)) {
+            user.setStatus("ACTIVE");
+            userRepository.save(user);
+            leaveBalanceService.initializeBalancesForUser(user, java.time.Year.now().getValue());
+        }
+
+        if (auditLogService != null) {
+            String actorEmail = adminUserId != null
+                    ? userRepository.findById(adminUserId).map(User::getEmail).orElse("HR_ADMIN")
+                    : "HR_ADMIN";
+            auditLogService.log(
+                    adminUserId,
+                    actorEmail,
+                    "USER_ACCOUNT_UNLOCKED",
+                    "USER",
+                    user.getId().toString(),
+                    String.format("Cleared login rate-limit lockouts for %s (status: %s -> %s)", user.getEmail(), previousStatus, user.getStatus()),
+                    null
+            );
+        }
+
+        return mapToUserProfileResponse(user);
+    }
+
+    @Transactional
+    public UserProfileResponse resetUserPassword(UUID userId, String newPassword, UUID adminUserId) {
+        User user = userRepository.findById(userId)
+                .orElseThrow(() -> new IllegalArgumentException("User not found with ID: " + userId));
+
+        user.setPasswordHash(passwordEncoder.encode(newPassword));
+        userRepository.save(user);
+
+        // Clear any lockouts and revoke all existing refresh tokens immediately
+        loginRateLimiter.resetForEmail(user.getEmail());
+        refreshTokenService.revokeAllTokensForUser(user.getId());
+
+        if (auditLogService != null) {
+            String actorEmail = adminUserId != null
+                    ? userRepository.findById(adminUserId).map(User::getEmail).orElse("HR_ADMIN")
+                    : "HR_ADMIN";
+            auditLogService.log(
+                    adminUserId,
+                    actorEmail,
+                    "ADMIN_PASSWORD_RESET",
+                    "USER",
+                    user.getId().toString(),
+                    "Administrator reset password and revoked active refresh tokens for " + user.getEmail(),
+                    null
+            );
+        }
+
+        return mapToUserProfileResponse(user);
+    }
+
     private UserProfileResponse mapToUserProfileResponse(User user) {
-        Optional<ReportingHierarchy> hierarchyOpt = hierarchyRepository.findCurrentManagerForEmployee(user.getId());
-        return mapToUserProfileResponse(user, hierarchyOpt.orElse(null), true);
+        ReportingHierarchy resolved = null;
+        try {
+            resolved = hierarchyRepository.findCurrentManagerForEmployee(user.getId()).orElse(null);
+        } catch (Exception e) {
+            org.slf4j.LoggerFactory.getLogger(UserService.class)
+                    .warn("Could not resolve reporting hierarchy for user {} during profile load: {}", user.getEmail(), e.getMessage());
+        }
+        return mapToUserProfileResponse(user, resolved, true);
     }
 
     private UserProfileResponse mapToUserProfileResponse(User user, ReportingHierarchy resolvedHierarchy, boolean hierarchyPreloaded) {
@@ -232,15 +314,20 @@ public class UserService {
                     .build();
         }
 
-        List<String> roles = user.getRoles().stream()
-                .map(Role::getName)
-                .collect(Collectors.toList());
+        List<String> roles = user.getRoles() != null
+                ? user.getRoles().stream().filter(Objects::nonNull).map(Role::getName).filter(Objects::nonNull).collect(Collectors.toList())
+                : Collections.emptyList();
 
-        List<String> permissions = user.getRoles().stream()
-                .flatMap(r -> r.getPermissions().stream())
-                .map(Permission::getPermissionCode)
-                .distinct()
-                .collect(Collectors.toList());
+        List<String> permissions = user.getRoles() != null
+                ? user.getRoles().stream()
+                        .filter(Objects::nonNull)
+                        .flatMap(r -> r.getPermissions() != null ? r.getPermissions().stream() : java.util.stream.Stream.empty())
+                        .filter(Objects::nonNull)
+                        .map(Permission::getPermissionCode)
+                        .filter(Objects::nonNull)
+                        .distinct()
+                        .collect(Collectors.toList())
+                : Collections.emptyList();
 
         UserProfileResponse.ManagerSummaryDto managerDto = null;
         ReportingHierarchy rh = hierarchyPreloaded ? resolvedHierarchy : hierarchyRepository.findCurrentManagerForEmployee(user.getId()).orElse(null);

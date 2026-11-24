@@ -1,6 +1,7 @@
 package com.leavemgt.auth.service;
 
 import com.leavemgt.auth.dto.AuthResponse;
+import com.leavemgt.auth.dto.ChangePasswordRequest;
 import com.leavemgt.auth.dto.LoginRequest;
 import com.leavemgt.auth.dto.RefreshTokenRequest;
 import com.leavemgt.auth.dto.RegisterRequest;
@@ -48,6 +49,9 @@ public class AuthService {
     @Value("${app.auth.require-registration-approval:true}")
     private boolean requireRegistrationApproval;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.leavemgt.platform.service.AuditLogService auditLogService;
+
     public AuthService(UserRepository userRepository,
                        RoleRepository roleRepository,
                        DepartmentRepository departmentRepository,
@@ -66,9 +70,26 @@ public class AuthService {
         this.leaveBalanceService = leaveBalanceService;
     }
 
+    public boolean isInitialSetupRequired() {
+        return userRepository.count() == 0;
+    }
+
     @Transactional
     public User register(RegisterRequest request) {
-        if (userRepository.existsByEmail(request.getEmail().toLowerCase())) {
+        return register(request, null);
+    }
+
+    @Transactional
+    public User register(RegisterRequest request, String clientIp) {
+        if (clientIp != null && !clientIp.isBlank()) {
+            String regKey = "reg:" + clientIp;
+            if (loginRateLimiter.isBlocked(regKey)) {
+                throw new RateLimitExceededException("Too many registration requests from this address. Please try again later.");
+            }
+            loginRateLimiter.recordFailedAttempt(regKey);
+        }
+        String normalizedEmail = request.getEmail().toLowerCase().trim();
+        if (userRepository.existsByEmailIgnoreCase(normalizedEmail)) {
             throw new IllegalArgumentException("Email already in use");
         }
 
@@ -150,13 +171,18 @@ public class AuthService {
             employeeCode = "EMP-" + (10000 + secureRandom.nextInt(90000));
         }
 
+        String defaultJobTitle = isFirstUser ? "HR Administrator" : "Employee";
+        String resolvedJobTitle = (request.getJobTitle() != null && !request.getJobTitle().isBlank())
+                ? request.getJobTitle().trim()
+                : defaultJobTitle;
+
         User user = User.builder()
                 .firstName(request.getFirstName())
                 .lastName(request.getLastName())
                 .email(request.getEmail().toLowerCase().trim())
                 .passwordHash(passwordEncoder.encode(request.getPassword()))
                 .employeeCode(employeeCode)
-                .jobTitle(request.getJobTitle() != null ? request.getJobTitle() : "Employee")
+                .jobTitle(resolvedJobTitle)
                 .phone(request.getPhone())
                 .department(department)
                 .status(initialStatus)
@@ -187,9 +213,10 @@ public class AuthService {
             throw new RateLimitExceededException("Too many failed login attempts. Please try again in 15 minutes.");
         }
 
-        Optional<User> userOpt = userRepository.findByEmail(normalizedEmail);
+        List<User> matchingUsers = userRepository.findAllByEmailIgnoreCase(normalizedEmail);
+        Optional<User> userOpt = resolveBestMatchingUser(matchingUsers, normalizedEmail);
 
-        if (userOpt.isEmpty() || !passwordEncoder.matches(request.getPassword(), userOpt.get().getPasswordHash())) {
+        if (userOpt.isEmpty() || !matchesPasswordSafely(request.getPassword(), userOpt.get())) {
             loginRateLimiter.recordFailedAttempt(rateLimitKey);
             loginRateLimiter.recordFailedAttempt(accountLimitKey);
             throw new BadCredentialsException("Invalid email or password");
@@ -225,19 +252,15 @@ public class AuthService {
         var existingToken = tokenOpt.get();
         User user = existingToken.getUser();
 
-        if (!"ACTIVE".equalsIgnoreCase(user.getStatus())) {
+        if (user == null || !"ACTIVE".equalsIgnoreCase(user.getStatus())) {
             throw new BadCredentialsException("User account is inactive or suspended");
         }
 
         // Rotate: revoke old refresh token and generate a new one
         var rotatedPair = refreshTokenService.rotateRefreshToken(existingToken);
 
-        List<String> roles = user.getRoles().stream().map(Role::getName).collect(Collectors.toList());
-        List<String> permissions = user.getRoles().stream()
-                .flatMap(r -> r.getPermissions().stream())
-                .map(Permission::getPermissionCode)
-                .distinct()
-                .collect(Collectors.toList());
+        List<String> roles = extractRoleNames(user);
+        List<String> permissions = extractPermissionCodes(user);
 
         String newAccessToken = jwtService.generateAccessToken(
                 user.getId(),
@@ -266,13 +289,99 @@ public class AuthService {
         }
     }
 
-    private AuthResponse buildAuthResponse(User user) {
-        List<String> roles = user.getRoles().stream().map(Role::getName).collect(Collectors.toList());
-        List<String> permissions = user.getRoles().stream()
-                .flatMap(r -> r.getPermissions().stream())
+    @Transactional
+    public void changePassword(UUID userId, ChangePasswordRequest request, String clientIp) {
+        User user = userRepository.findById(userId)
+                .orElseThrow(() -> new IllegalArgumentException("User not found"));
+
+        if (!"ACTIVE".equalsIgnoreCase(user.getStatus())) {
+            throw new BadCredentialsException("User account is inactive or suspended");
+        }
+
+        if (!passwordEncoder.matches(request.getCurrentPassword(), user.getPasswordHash())) {
+            throw new BadCredentialsException("Current password is incorrect");
+        }
+
+        if (passwordEncoder.matches(request.getNewPassword(), user.getPasswordHash())) {
+            throw new IllegalArgumentException("New password must differ from your current password");
+        }
+
+        user.setPasswordHash(passwordEncoder.encode(request.getNewPassword()));
+        userRepository.save(user);
+
+        // Revoke all existing refresh tokens so compromised sessions cannot persist
+        refreshTokenService.revokeAllTokensForUser(user.getId());
+        loginRateLimiter.resetForEmail(user.getEmail());
+
+        if (auditLogService != null) {
+            auditLogService.log(
+                    user.getId(),
+                    user.getEmail(),
+                    "PASSWORD_CHANGED",
+                    "USER",
+                    user.getId().toString(),
+                    "User rotated account password and revoked prior refresh tokens",
+                    clientIp
+            );
+        }
+    }
+
+    private Optional<User> resolveBestMatchingUser(List<User> matches, String normalizedEmail) {
+        if (matches == null || matches.isEmpty()) {
+            return Optional.empty();
+        }
+        if (matches.size() == 1) {
+            return Optional.of(matches.get(0));
+        }
+        log.warn("Detected {} legacy duplicate email records matching '{}'; selecting canonical ACTIVE account.", matches.size(), normalizedEmail);
+        return matches.stream()
+                .filter(u -> "ACTIVE".equalsIgnoreCase(u.getStatus()) && normalizedEmail.equals(u.getEmail()))
+                .findFirst()
+                .or(() -> matches.stream().filter(u -> "ACTIVE".equalsIgnoreCase(u.getStatus())).findFirst())
+                .or(() -> matches.stream().filter(u -> normalizedEmail.equals(u.getEmail())).findFirst())
+                .or(() -> Optional.of(matches.get(0)));
+    }
+
+    private boolean matchesPasswordSafely(String rawPassword, User user) {
+        if (rawPassword == null || user == null || user.getPasswordHash() == null || user.getPasswordHash().isBlank()) {
+            return false;
+        }
+        try {
+            return passwordEncoder.matches(rawPassword, user.getPasswordHash());
+        } catch (IllegalArgumentException e) {
+            log.warn("Stored password hash for user {} is not a valid BCrypt hash; administrator password reset required.", user.getEmail());
+            return false;
+        }
+    }
+
+    private List<String> extractRoleNames(User user) {
+        if (user == null || user.getRoles() == null) {
+            return Collections.emptyList();
+        }
+        return user.getRoles().stream()
+                .filter(Objects::nonNull)
+                .map(Role::getName)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toList());
+    }
+
+    private List<String> extractPermissionCodes(User user) {
+        if (user == null || user.getRoles() == null) {
+            return Collections.emptyList();
+        }
+        return user.getRoles().stream()
+                .filter(Objects::nonNull)
+                .flatMap(r -> r.getPermissions() != null ? r.getPermissions().stream() : java.util.stream.Stream.empty())
+                .filter(Objects::nonNull)
                 .map(Permission::getPermissionCode)
+                .filter(Objects::nonNull)
                 .distinct()
                 .collect(Collectors.toList());
+    }
+
+    private AuthResponse buildAuthResponse(User user) {
+        List<String> roles = extractRoleNames(user);
+        List<String> permissions = extractPermissionCodes(user);
 
         String accessToken = jwtService.generateAccessToken(
                 user.getId(),

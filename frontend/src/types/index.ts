@@ -126,6 +126,9 @@ export interface LeaveRequest {
   attachmentUrl?: string;
   documentUrl?: string;
   documentName?: string;
+  documentType?: string;
+  documentNumber?: string;
+  medicalCertIssueDate?: string;
   isHalfDay?: boolean;
   halfDayPeriod?: 'MORNING' | 'AFTERNOON';
   delegateId?: string;
@@ -368,6 +371,7 @@ export interface EventOutboxItem {
   payload: string;
   status: 'PENDING' | 'PROCESSING' | 'PUBLISHED' | 'PROCESSED' | 'FAILED';
   retryCount: number;
+  retryAttempts?: number;
   createdAt: string;
   publishedAt?: string;
   processedAt?: string;

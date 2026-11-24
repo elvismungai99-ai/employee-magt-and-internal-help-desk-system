@@ -74,7 +74,25 @@ public class DatabaseConfig {
         config.setMaxLifetime(maxLifetime);
         config.setConnectionTimeout(connectionTimeout);
 
-        return new HikariDataSource(config);
+        HikariDataSource dataSource = new HikariDataSource(config);
+        ensureRequiredSchemas(dataSource);
+        return dataSource;
+    }
+
+    /**
+     * Ensures multi-schema namespaces exist before Hibernate ddl-auto runs, preventing startup
+     * or login 500 errors on fresh databases initialized without explicit schema DDL.
+     */
+    private void ensureRequiredSchemas(DataSource dataSource) {
+        String[] schemas = {"identity", "leave", "helpdesk", "platform"};
+        try (var conn = dataSource.getConnection();
+             var stmt = conn.createStatement()) {
+            for (String schema : schemas) {
+                stmt.execute("CREATE SCHEMA IF NOT EXISTS " + schema);
+            }
+        } catch (Exception e) {
+            log.warn("Pre-Hibernate schema bootstrap skipped (database may still be initializing or user lacks CREATE SCHEMA privilege): {}", e.getMessage());
+        }
     }
 
     public ResolvedDbParams resolveDbParams() {

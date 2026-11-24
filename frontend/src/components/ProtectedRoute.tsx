@@ -1,7 +1,7 @@
 import React from 'react';
 import { Navigate, useLocation, Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { ShieldAlert, ArrowLeft, Calendar, LifeBuoy, LogOut } from 'lucide-react';
+import { ShieldAlert, ArrowLeft, Calendar, LifeBuoy, LogOut, Users } from 'lucide-react';
 
 interface ProtectedRouteProps {
   children: React.ReactNode;
@@ -9,7 +9,7 @@ interface ProtectedRouteProps {
 }
 
 export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ children, allowedRoles }) => {
-  const { isAuthenticated, isLoading, hasAnyRole, logout, user, roles } = useAuth();
+  const { isAuthenticated, isLoading, hasRole, hasAnyRole, logout, user, roles } = useAuth();
   const location = useLocation();
   const [elapsedSeconds, setElapsedSeconds] = React.useState(0);
 

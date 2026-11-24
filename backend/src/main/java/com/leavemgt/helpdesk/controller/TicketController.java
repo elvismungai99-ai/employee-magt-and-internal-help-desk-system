@@ -242,13 +242,11 @@ public class TicketController {
         Map.Entry<com.leavemgt.helpdesk.entity.TicketAttachment, org.springframework.core.io.Resource> entry =
                 ticketService.downloadAttachmentResource(id, attachmentId, callerId, isHrAdmin, isSupportAgent);
 
-        String contentType = entry.getKey().getMimeType();
-        if (contentType == null || contentType.isBlank()) {
-            contentType = org.springframework.http.MediaType.APPLICATION_OCTET_STREAM_VALUE;
-        }
+        String contentType = com.leavemgt.common.security.FileUploadSecurityValidator.resolveSafeMimeType(entry.getKey().getFileName());
 
         return ResponseEntity.ok()
                 .contentType(org.springframework.http.MediaType.parseMediaType(contentType))
+                .header("X-Content-Type-Options", "nosniff")
                 .header(org.springframework.http.HttpHeaders.CONTENT_DISPOSITION,
                         "attachment; filename=\"" + entry.getKey().getFileName() + "\"")
                 .body(entry.getValue());

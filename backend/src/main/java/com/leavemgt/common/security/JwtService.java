@@ -11,6 +11,7 @@ import org.springframework.stereotype.Service;
 
 import javax.crypto.SecretKey;
 import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
 import java.util.*;
 import java.util.function.Function;
 
@@ -18,15 +19,14 @@ import java.util.function.Function;
 @Service
 public class JwtService {
 
-    private static final String DEFAULT_DEV_SECRET = "404E635266556A586E3272357538782F413F4428472B4B6250645367566B5970";
-
-    @Value("${jwt.secret:404E635266556A586E3272357538782F413F4428472B4B6250645367566B5970}")
+    @Value("${jwt.secret:}")
     private String secret;
 
-    @Value("${jwt.access-token-expiration-ms:900000}")
+    @Value("${jwt.access-token-expiration-ms:28800000}")
     private long accessTokenExpirationMs;
 
     private final Environment environment;
+    private SecretKey signingKey;
 
     public JwtService(Environment environment) {
         this.environment = environment;
@@ -34,28 +34,41 @@ public class JwtService {
 
     @PostConstruct
     public void validateJwtConfiguration() {
-        if (secret == null || secret.trim().length() < 32) {
-            throw new IllegalStateException("JWT Secret must be configured and at least 256 bits (32 characters) long.");
+        boolean isProductionOrCloud = Arrays.stream(environment.getActiveProfiles())
+                .anyMatch(p -> p.equalsIgnoreCase("prod") || p.equalsIgnoreCase("production"))
+                || environment.getProperty("RAILWAY_ENVIRONMENT") != null
+                || environment.getProperty("RAILWAY_PROJECT_ID") != null
+                || environment.getProperty("RENDER") != null;
+
+        String trimmed = secret != null ? secret.trim() : "";
+
+        if (trimmed.isEmpty()) {
+            if (isProductionOrCloud) {
+                throw new IllegalStateException(
+                        "FATAL SECURITY RISK: JWT_SECRET environment variable is not set in a production/cloud environment. " +
+                        "Configure a persistent, high-entropy JWT_SECRET (minimum 32 characters / 256 bits)."
+                );
+            }
+            byte[] ephemeralKey = new byte[32];
+            new SecureRandom().nextBytes(ephemeralKey);
+            this.signingKey = Keys.hmacShaKeyFor(ephemeralKey);
+            log.warn("SECURITY WARNING: JWT_SECRET is not configured. Generated an ephemeral 256-bit key for local development; " +
+                    "active sessions will reset on restart. Set JWT_SECRET in your environment for persistent sessions.");
+            return;
         }
 
-        boolean isProduction = Arrays.stream(environment.getActiveProfiles())
-                .anyMatch(p -> p.equalsIgnoreCase("prod") || p.equalsIgnoreCase("production"));
-
-        if (isProduction && DEFAULT_DEV_SECRET.equalsIgnoreCase(secret.trim())) {
-            throw new IllegalStateException(
-                    "FATAL SECURITY RISK: Application is running in production with the default development JWT secret! " +
-                    "Configure a unique, high-entropy JWT_SECRET environment variable."
-            );
+        if (trimmed.length() < 32) {
+            throw new IllegalStateException("JWT_SECRET must be at least 256 bits (32 characters) long.");
         }
 
-        if (DEFAULT_DEV_SECRET.equalsIgnoreCase(secret.trim())) {
-            log.warn("SECURITY WARNING: Using default development JWT secret. Ensure JWT_SECRET is overridden in production environments!");
-        }
+        this.signingKey = Keys.hmacShaKeyFor(trimmed.getBytes(StandardCharsets.UTF_8));
     }
 
     private SecretKey getSigningKey() {
-        byte[] keyBytes = secret.getBytes(StandardCharsets.UTF_8);
-        return Keys.hmacShaKeyFor(keyBytes);
+        if (signingKey == null) {
+            validateJwtConfiguration();
+        }
+        return signingKey;
     }
 
     public String generateAccessToken(UUID userId, String email, String fullName, Collection<String> roles, Collection<String> permissions) {

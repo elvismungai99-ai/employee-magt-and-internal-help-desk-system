@@ -3,6 +3,7 @@ package com.leavemgt.common.security;
 import com.leavemgt.identity.entity.RefreshToken;
 import com.leavemgt.identity.entity.User;
 import com.leavemgt.identity.repository.RefreshTokenRepository;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -14,7 +15,9 @@ import java.security.SecureRandom;
 import java.time.OffsetDateTime;
 import java.util.Base64;
 import java.util.Optional;
+import java.util.UUID;
 
+@Slf4j
 @Service
 public class RefreshTokenService {
 
@@ -59,10 +62,19 @@ public class RefreshTokenService {
     @Transactional
     public Optional<RefreshToken> validateRefreshToken(String rawToken) {
         String tokenHash = hashToken(rawToken);
-        Optional<RefreshToken> tokenOpt = refreshTokenRepository.findByTokenHashAndRevokedAtIsNull(tokenHash);
+        Optional<RefreshToken> anyTokenOpt = refreshTokenRepository.findByTokenHash(tokenHash);
 
-        if (tokenOpt.isPresent()) {
-            RefreshToken token = tokenOpt.get();
+        if (anyTokenOpt.isPresent()) {
+            RefreshToken token = anyTokenOpt.get();
+            if (token.getRevokedAt() != null) {
+                // Token reuse detection: presenting an already-rotated/revoked token indicates potential theft;
+                // revoke all active sessions for this user immediately.
+                if (token.getUser() != null && token.getUser().getId() != null) {
+                    log.warn("SECURITY ALERT: Revoked refresh token reused for user {}. Revoking all active sessions.", token.getUser().getId());
+                    revokeAllTokensForUser(token.getUser().getId());
+                }
+                return Optional.empty();
+            }
             if (token.isValid()) {
                 return Optional.of(token);
             }
@@ -91,6 +103,14 @@ public class RefreshTokenService {
             return true;
         }
         return false;
+    }
+
+    @Transactional
+    public int revokeAllTokensForUser(UUID userId) {
+        if (userId == null) {
+            return 0;
+        }
+        return refreshTokenRepository.revokeAllActiveByUserId(userId, OffsetDateTime.now());
     }
 
     public String hashToken(String rawToken) {

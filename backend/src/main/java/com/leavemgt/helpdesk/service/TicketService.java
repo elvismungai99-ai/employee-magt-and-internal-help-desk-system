@@ -764,6 +764,8 @@ public class TicketService {
             throw new IllegalArgumentException("File extension ." + extension + " is not permitted. Permitted types: " + String.join(", ", permittedExtensions));
         }
 
+        com.leavemgt.common.security.FileUploadSecurityValidator.validateMagicBytes(file, extension);
+
         User uploader = userRepository.findById(callerId)
                 .orElseThrow(() -> new IllegalArgumentException("User not found: " + callerId));
 
@@ -778,10 +780,8 @@ public class TicketService {
         Path targetPath = targetDir.resolve(uniqueFileName);
         Files.copy(file.getInputStream(), targetPath, StandardCopyOption.REPLACE_EXISTING);
 
-        String mimeType = file.getContentType();
-        if (mimeType == null || mimeType.isBlank()) {
-            mimeType = "application/octet-stream";
-        }
+        // Derive MIME type strictly server-side from the allowlisted extension (never trust client header)
+        String mimeType = com.leavemgt.common.security.FileUploadSecurityValidator.resolveSafeMimeType(sanitizedFileName);
 
         TicketAttachment attachment = TicketAttachment.builder()
                 .ticket(ticket)

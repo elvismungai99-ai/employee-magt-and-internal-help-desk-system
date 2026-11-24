@@ -786,9 +786,11 @@ public class LeaveRequestService {
             throw new IllegalArgumentException("File extension ." + extension + " is not permitted. Permitted types: " + String.join(", ", permittedExtensions));
         }
 
+        com.leavemgt.common.security.FileUploadSecurityValidator.validateMagicBytes(file, extension);
+
         Path targetDir = Paths.get(attachmentStorageDir);
         Files.createDirectories(targetDir);
-        String uniqueFileName = UUID.randomUUID() + "_" + sanitizedFileName;
+        String uniqueFileName = callerId + "_" + UUID.randomUUID() + "_" + sanitizedFileName;
         Path targetPath = targetDir.resolve(uniqueFileName);
         Files.copy(file.getInputStream(), targetPath, StandardCopyOption.REPLACE_EXISTING);
 
@@ -796,12 +798,37 @@ public class LeaveRequestService {
         return "/api/leave/requests/attachments/" + uniqueFileName;
     }
 
-    public Resource getAttachmentResource(String fileName) throws IOException {
+    @Transactional(readOnly = true)
+    public Resource getAttachmentResource(String fileName, UUID callerId, boolean isHrAdmin) throws IOException {
         if (fileName == null || fileName.isBlank() || fileName.contains("..") || fileName.contains("/") || fileName.contains("\\")) {
             throw new IllegalArgumentException("Invalid file name requested");
         }
 
-        Path filePath = Paths.get(attachmentStorageDir).resolve(fileName).normalize();
+        // BOLA/IDOR check (fail-closed): restrict to leave request owner, assigned approver, original uploader, or HR Admin
+        if (!isHrAdmin) {
+            var associatedRequest = leaveRequestRepository.findFirstByAttachmentUrlContaining(fileName);
+            if (associatedRequest.isPresent()) {
+                LeaveRequest lr = associatedRequest.get();
+                boolean isOwner = lr.getUser() != null && lr.getUser().getId().equals(callerId);
+                boolean isApprover = lr.getApprovals() != null && lr.getApprovals().stream()
+                        .anyMatch(a -> a.getApprover() != null && a.getApprover().getId().equals(callerId));
+                if (!isOwner && !isApprover) {
+                    throw new AccessDeniedException("You do not have permission to access this leave attachment");
+                }
+            } else {
+                // Unlinked upload: only the original uploader (encoded in filename prefix) may access it
+                boolean isUploader = callerId != null && fileName.startsWith(callerId + "_");
+                if (!isUploader) {
+                    throw new AccessDeniedException("You do not have permission to access this leave attachment");
+                }
+            }
+        }
+
+        Path baseDir = Paths.get(attachmentStorageDir).toAbsolutePath().normalize();
+        Path filePath = baseDir.resolve(fileName).normalize();
+        if (!filePath.startsWith(baseDir)) {
+            throw new IllegalArgumentException("Invalid attachment path requested");
+        }
         if (!Files.exists(filePath) || !Files.isReadable(filePath)) {
             throw new IllegalArgumentException("Attachment file not found: " + fileName);
         }

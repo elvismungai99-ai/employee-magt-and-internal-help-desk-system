@@ -204,18 +204,20 @@ public class LeaveRequestController {
 
     @GetMapping("/attachments/{fileName:.+}")
     public ResponseEntity<Resource> downloadAttachment(
-            @PathVariable("fileName") String fileName) throws IOException {
-        Resource resource = leaveRequestService.getAttachmentResource(fileName);
-        String contentType = MediaType.APPLICATION_OCTET_STREAM_VALUE;
-        String lower = fileName.toLowerCase();
-        if (lower.endsWith(".pdf")) contentType = "application/pdf";
-        else if (lower.endsWith(".png")) contentType = "image/png";
-        else if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) contentType = "image/jpeg";
-        else if (lower.endsWith(".webp")) contentType = "image/webp";
+            @PathVariable("fileName") String fileName,
+            Authentication authentication) throws IOException {
+        UUID callerId = extractUserId(authentication);
+        if (callerId == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+        }
+        boolean isHrAdmin = isHrAdmin(authentication);
+        Resource resource = leaveRequestService.getAttachmentResource(fileName, callerId, isHrAdmin);
+        String contentType = com.leavemgt.common.security.FileUploadSecurityValidator.resolveSafeMimeType(fileName);
 
         return ResponseEntity.ok()
                 .contentType(MediaType.parseMediaType(contentType))
-                .header(HttpHeaders.CONTENT_DISPOSITION, "inline; filename=\"" + fileName + "\"")
+                .header("X-Content-Type-Options", "nosniff")
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + fileName + "\"")
                 .body(resource);
     }
 

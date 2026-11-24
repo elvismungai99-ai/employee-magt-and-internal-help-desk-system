@@ -96,6 +96,12 @@ export const AdminDashboardPage: React.FC = () => {
   const [auditActionFilter, setAuditActionFilter] = useState<string>('');
   const [activeAdminTab, setActiveAdminTab] = useState<'OPERATIONS' | 'AUDIT_LOGS'>('OPERATIONS');
 
+  // Account Recovery State (Unlock & Reset Password)
+  const [resetPwdUser, setResetPwdUser] = useState<UserProfile | null>(null);
+  const [resetPwdValue, setResetPwdValue] = useState<string>('');
+  const [isResettingPwd, setIsResettingPwd] = useState<boolean>(false);
+  const [unlockingUserId, setUnlockingUserId] = useState<string | null>(null);
+
   // Feedback Alert
   const [pageAlert, setPageAlert] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
@@ -145,6 +151,48 @@ export const AdminDashboardPage: React.FC = () => {
       if (!isSilent) {
         setIsLoading(false);
       }
+    }
+  };
+
+  const handleUnlockUser = async (targetUser: UserProfile) => {
+    setUnlockingUserId(targetUser.id);
+    try {
+      await adminApi.unlockUser(targetUser.id, true);
+      setPageAlert({
+        type: 'success',
+        message: `Login lockouts cleared for ${targetUser.email}. Account is ready for sign-in.`,
+      });
+      await loadAdminData(true);
+    } catch (err: any) {
+      setPageAlert({
+        type: 'error',
+        message: err.response?.data?.message || 'Failed to unlock user account.',
+      });
+    } finally {
+      setUnlockingUserId(null);
+    }
+  };
+
+  const handleConfirmResetPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resetPwdUser) return;
+    setIsResettingPwd(true);
+    try {
+      await adminApi.resetUserPassword(resetPwdUser.id, resetPwdValue);
+      setPageAlert({
+        type: 'success',
+        message: `Password reset for ${resetPwdUser.email}. Prior sessions were revoked and login lockouts cleared.`,
+      });
+      setResetPwdUser(null);
+      setResetPwdValue('');
+      await loadAdminData(true);
+    } catch (err: any) {
+      setPageAlert({
+        type: 'error',
+        message: err.response?.data?.message || 'Failed to reset user password.',
+      });
+    } finally {
+      setIsResettingPwd(false);
     }
   };
 
@@ -557,7 +605,7 @@ export const AdminDashboardPage: React.FC = () => {
                 {executiveSummary.totalEmployees}
               </span>
               <span className="text-[11px] text-slate-400">
-                {executiveSummary.totalActiveLeaves} on leave today
+                {executiveSummary.activeLeavesToday ?? 0} on leave today
               </span>
             </div>
             <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-slate-100 text-slate-700 uppercase">
@@ -568,17 +616,17 @@ export const AdminDashboardPage: React.FC = () => {
           <div className="bg-white rounded-2xl border border-teal-100 p-4 shadow-2xs flex items-center justify-between">
             <div>
               <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">
-                Leave Utilization
+                Pending Leave Requests
               </span>
               <span className="text-2xl font-black text-[#0e4a5c] mt-0.5 block">
-                {executiveSummary.leaveUtilizationPercentage}%
+                {executiveSummary.pendingLeaveRequests ?? 0}
               </span>
               <span className="text-[11px] text-slate-400">
-                {executiveSummary.totalApprovedLeaveDays} total days taken
+                {executiveSummary.totalApprovedEncashmentDays ?? 0} encashment day(s) approved
               </span>
             </div>
             <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-teal-50 text-[#0e4a5c] uppercase">
-              UTILIZATION
+              LEAVE QUEUE
             </span>
           </div>
 
@@ -593,7 +641,7 @@ export const AdminDashboardPage: React.FC = () => {
                 {executiveSummary.slaCompliancePercentage}%
               </span>
               <span className="text-[11px] text-slate-400">
-                {executiveSummary.breachedTicketsCount} breach(es) detected
+                {executiveSummary.breachedTickets ?? 0} breach(es) detected
               </span>
             </div>
             <span className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded uppercase ${
@@ -613,7 +661,7 @@ export const AdminDashboardPage: React.FC = () => {
                 {executiveSummary.averageCsatRating ? `${executiveSummary.averageCsatRating} / 5.0` : 'N/A'}
               </span>
               <span className="text-[11px] text-slate-400">
-                {executiveSummary.totalCsatSurveys} rating(s) submitted
+                {executiveSummary.totalCsatResponses ?? 0} rating(s) submitted
               </span>
             </div>
             <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-amber-50 text-amber-800 uppercase">
@@ -1394,32 +1442,56 @@ export const AdminDashboardPage: React.FC = () => {
                       </span>
                     </td>
                     <td className="px-6 py-3.5 whitespace-nowrap text-right">
-                      {u.status === 'PENDING_APPROVAL' ? (
-                        <button
-                          type="button"
-                          onClick={() => handleOpenApproveModal(u)}
-                          className="px-2.5 py-1 bg-[#0e4a5c] hover:bg-[#083543] text-white rounded text-xs font-semibold transition shadow-xs cursor-pointer"
-                        >
-                          Approve
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setAssignForm({
-                              employeeId: u.id,
-                              managerId: u.manager?.id || '',
-                            });
-                            hierarchyFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                            setTimeout(() => {
-                              managerSelectRef.current?.focus();
-                            }, 350);
-                          }}
-                          className="px-2.5 py-1 bg-white hover:bg-[#f0f9f8] text-slate-800 rounded text-xs font-semibold border border-teal-200 transition shadow-2xs cursor-pointer"
-                        >
-                          Set Manager
-                        </button>
-                      )}
+                      <div className="inline-flex items-center justify-end gap-1.5">
+                        {u.status === 'PENDING_APPROVAL' ? (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenApproveModal(u)}
+                            className="px-2.5 py-1 bg-[#0e4a5c] hover:bg-[#083543] text-white rounded text-xs font-semibold transition shadow-xs cursor-pointer"
+                          >
+                            Approve
+                          </button>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setAssignForm({
+                                  employeeId: u.id,
+                                  managerId: u.manager?.id || '',
+                                });
+                                hierarchyFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                                setTimeout(() => {
+                                  managerSelectRef.current?.focus();
+                                }, 350);
+                              }}
+                              className="px-2.5 py-1 bg-white hover:bg-[#f0f9f8] text-slate-800 rounded text-xs font-semibold border border-teal-200 transition shadow-2xs cursor-pointer"
+                            >
+                              Set Manager
+                            </button>
+                            <button
+                              type="button"
+                              disabled={unlockingUserId === u.id}
+                              onClick={() => handleUnlockUser(u)}
+                              title="Clear rate-limit lockouts and ensure account is active"
+                              className="px-2.5 py-1 bg-white hover:bg-emerald-50 text-emerald-800 rounded text-xs font-semibold border border-emerald-200 transition shadow-2xs disabled:opacity-50 cursor-pointer"
+                            >
+                              {unlockingUserId === u.id ? 'Unlocking...' : 'Unlock'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setResetPwdUser(u);
+                                setResetPwdValue('');
+                              }}
+                              title="Reset password and revoke prior refresh tokens"
+                              className="px-2.5 py-1 bg-white hover:bg-amber-50 text-amber-800 rounded text-xs font-semibold border border-amber-200 transition shadow-2xs cursor-pointer"
+                            >
+                              Reset Pwd
+                            </button>
+                          </>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))
@@ -1863,6 +1935,66 @@ export const AdminDashboardPage: React.FC = () => {
                 }`}
               >
                 {isProcessingDecision ? 'Saving...' : `Confirm ${encashDecision.action}`}
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
+
+      {/* Admin Password Reset Modal */}
+      {resetPwdUser && (
+        <Modal
+          isOpen={Boolean(resetPwdUser)}
+          onClose={() => {
+            if (!isResettingPwd) {
+              setResetPwdUser(null);
+              setResetPwdValue('');
+            }
+          }}
+          title="Reset Employee Password"
+          maxWidth="sm"
+        >
+          <form onSubmit={handleConfirmResetPassword} className="space-y-4">
+            <p className="text-xs text-slate-600">
+              Set a new temporary password for <strong>{resetPwdUser.fullName || resetPwdUser.email}</strong> ({resetPwdUser.email}).
+              All active refresh tokens for this user will be revoked and any login rate-limit lockouts will be cleared.
+            </p>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-900 mb-1">
+                Temporary Password <span className="text-rose-500">*</span>
+              </label>
+              <input
+                type="password"
+                required
+                minLength={8}
+                maxLength={128}
+                autoComplete="new-password"
+                value={resetPwdValue}
+                onChange={(e) => setResetPwdValue(e.target.value)}
+                placeholder="Minimum 8 characters"
+                className="block w-full px-3 py-2 border border-teal-200 rounded-lg text-xs focus:ring-1 focus:ring-[#0e4a5c] focus:border-[#0e4a5c] bg-white text-slate-950"
+              />
+            </div>
+
+            <div className="pt-3 border-t border-teal-100 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={isResettingPwd}
+                onClick={() => {
+                  setResetPwdUser(null);
+                  setResetPwdValue('');
+                }}
+                className="px-3 py-1.5 border border-teal-200 rounded-lg text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={isResettingPwd || resetPwdValue.length < 8}
+                className="px-4 py-1.5 bg-[#0e4a5c] hover:bg-[#083543] text-white rounded-lg text-xs font-bold transition shadow-xs disabled:opacity-50 cursor-pointer"
+              >
+                {isResettingPwd ? 'Resetting...' : 'Reset Password'}
               </button>
             </div>
           </form>

@@ -1,12 +1,13 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { authApi, LoginPayload, RegisterPayload } from '../api/authApi';
-import { 
-  getStoredRefreshToken, 
-  setAccessToken, 
-  setStoredRefreshToken, 
-  registerLogoutCallback 
+import {
+  getStoredRefreshToken,
+  isPersistentSession,
+  setAccessToken,
+  setStoredRefreshToken,
+  registerLogoutCallback
 } from '../api/client';
-import { UserProfile, UserRole } from '../types';
+import { AuthResponseData, UserProfile, UserRole } from '../types';
 
 interface AuthContextType {
   user: UserProfile | null;
@@ -14,7 +15,7 @@ interface AuthContextType {
   isAuthenticated: boolean;
   isLoading: boolean;
   login: (payload: LoginPayload, rememberMe?: boolean) => Promise<AuthResponseData>;
-  register: (payload: RegisterPayload, rememberMe?: boolean) => Promise<void>;
+  register: (payload: RegisterPayload, rememberMe?: boolean) => Promise<any>;
   logout: () => Promise<void>;
   hasRole: (role: UserRole | string) => boolean;
   hasAnyRole: (roles: string[]) => boolean;
@@ -35,7 +36,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setRoles([]);
   }, []);
 
-  const fetchProfile = useCallback(async () => {
+  const fetchProfile = useCallback(async (rethrowOnError: boolean = false) => {
     try {
       const profile = await authApi.getCurrentUser();
       setUser(profile);
@@ -43,10 +44,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } catch (err) {
       console.error('Failed to load user profile', err);
       clearAuthState();
+      if (rethrowOnError) {
+        throw err;
+      }
     }
   }, [clearAuthState]);
 
-  // Initial load: Attempt session restoration if refresh token is present in sessionStorage
+  // Initial load: Attempt session restoration if refresh token is present
   useEffect(() => {
     registerLogoutCallback(() => {
       clearAuthState();
@@ -55,12 +59,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const initAuth = async () => {
       const storedRefreshToken = getStoredRefreshToken();
       if (storedRefreshToken) {
+        const wasPersistent = isPersistentSession();
         try {
           const authData = await authApi.refresh(storedRefreshToken);
           setAccessToken(authData.accessToken);
-          setStoredRefreshToken(authData.refreshToken);
+          setStoredRefreshToken(authData.refreshToken, wasPersistent);
           setRoles(authData.roles || []);
-          await fetchProfile();
+          await fetchProfile(false);
         } catch {
           clearAuthState();
         }
@@ -78,19 +83,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setAccessToken(authData.accessToken);
       setStoredRefreshToken(authData.refreshToken, rememberMe);
       setRoles(authData.roles || []);
-      
-      // Fetch full profile details (department, manager, employeeCode)
-      await fetchProfile();
+
+      // Fetch full profile details; rethrow on failure so LoginPage surfaces the error instead of silently redirecting back
+      await fetchProfile(true);
       return authData;
     } finally {
       setIsLoading(false);
     }
   };
 
-  const register = async (payload: RegisterPayload, rememberMe: boolean = false) => {
+  const register = async (payload: RegisterPayload, _rememberMe: boolean = false) => {
     setIsLoading(true);
     try {
-      // Backend registers account with PENDING_APPROVAL status for HR verification
       return await authApi.register(payload);
     } finally {
       setIsLoading(false);

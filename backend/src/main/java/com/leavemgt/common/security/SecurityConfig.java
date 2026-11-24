@@ -30,6 +30,9 @@ public class SecurityConfig {
     @Value("${app.cors.allowed-origins:http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000}")
     private String corsAllowedOrigins;
 
+    @Value("${app.cors.allowed-origin-patterns:}")
+    private String corsAllowedOriginPatterns;
+
     @Value("${app.cors.max-age-seconds:3600}")
     private long corsMaxAgeSeconds;
 
@@ -56,8 +59,12 @@ public class SecurityConfig {
                 .frameOptions(frame -> frame.deny())
                 .contentTypeOptions(contentType -> {})
                 .httpStrictTransportSecurity(hsts -> hsts.includeSubDomains(true).maxAgeInSeconds(31536000))
+                .contentSecurityPolicy(csp -> csp.policyDirectives("default-src 'none'; frame-ancestors 'none'"))
                 .referrerPolicy(referrer -> referrer.policy(
                     org.springframework.security.web.header.writers.ReferrerPolicyHeaderWriter.ReferrerPolicy.STRICT_ORIGIN_WHEN_CROSS_ORIGIN
+                ))
+                .addHeaderWriter(new org.springframework.security.web.header.writers.StaticHeadersWriter(
+                    "Permissions-Policy", "camera=(), microphone=(), geolocation=()"
                 ))
             )
             .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
@@ -71,6 +78,8 @@ public class SecurityConfig {
             .authorizeHttpRequests(auth -> auth
                 // Explicitly allow all CORS preflight OPTIONS requests everywhere
                 .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
+                // Authenticated self-service password rotation (must precede /api/auth/** permitAll)
+                .requestMatchers(HttpMethod.POST, "/api/auth/change-password").authenticated()
                 // Public authentication and onboarding endpoints
                 .requestMatchers("/api/auth/**").permitAll()
                 .requestMatchers(HttpMethod.GET, "/api/identity/departments").permitAll()
@@ -111,21 +120,17 @@ public class SecurityConfig {
                 .toList();
 
         List<String> patterns = new ArrayList<>(origins);
-        if (!patterns.contains("https://*.vercel.app")) {
-            patterns.add("https://*.vercel.app");
+        if (corsAllowedOriginPatterns != null && !corsAllowedOriginPatterns.isBlank()) {
+            Arrays.stream(corsAllowedOriginPatterns.split(","))
+                    .map(String::trim)
+                    .filter(s -> !s.isBlank())
+                    .forEach(p -> {
+                        if (!patterns.contains(p)) {
+                            patterns.add(p);
+                        }
+                    });
         }
-        if (!patterns.contains("https://employee-magt-and-internal-help-des.vercel.app")) {
-            patterns.add("https://employee-magt-and-internal-help-des.vercel.app");
-        }
-        if (!patterns.contains("https://*.onrender.com")) {
-            patterns.add("https://*.onrender.com");
-        }
-        if (!patterns.contains("https://*.railway.app")) {
-            patterns.add("https://*.railway.app");
-        }
-        if (!patterns.contains("https://*.up.railway.app")) {
-            patterns.add("https://*.up.railway.app");
-        }
+
         config.setAllowedOriginPatterns(patterns);
         config.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"));
         config.setAllowedHeaders(List.of("*"));

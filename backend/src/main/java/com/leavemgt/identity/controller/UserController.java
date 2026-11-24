@@ -3,6 +3,8 @@ package com.leavemgt.identity.controller;
 import com.leavemgt.common.dto.ApiResponse;
 import com.leavemgt.identity.dto.ApproveRegistrationRequest;
 import com.leavemgt.identity.dto.CreateUserRequest;
+import com.leavemgt.identity.dto.ResetPasswordRequest;
+import com.leavemgt.identity.dto.UnlockUserRequest;
 import com.leavemgt.identity.dto.UserProfileResponse;
 import com.leavemgt.identity.service.UserService;
 import jakarta.validation.Valid;
@@ -89,6 +91,29 @@ public class UserController {
         }
         UserProfileResponse profile = userService.assignManager(employeeId, managerId);
         return ResponseEntity.ok(ApiResponse.success(profile, "Manager assigned successfully"));
+    }
+
+    @PostMapping("/{id}/unlock")
+    @PreAuthorize("hasAnyAuthority('ROLE_HR_ADMIN', 'HR_ADMIN')")
+    public ResponseEntity<ApiResponse<UserProfileResponse>> unlockUser(
+            @PathVariable("id") UUID userId,
+            @RequestBody(required = false) UnlockUserRequest request,
+            Authentication authentication) {
+        UUID adminId = (authentication != null && authentication.getPrincipal() instanceof UUID uuid) ? uuid : null;
+        boolean reactivate = request == null || !Boolean.FALSE.equals(request.getReactivate());
+        UserProfileResponse profile = userService.unlockUserAccount(userId, reactivate, adminId);
+        return ResponseEntity.ok(ApiResponse.success(profile, "User login lockouts cleared successfully"));
+    }
+
+    @PostMapping("/{id}/reset-password")
+    @PreAuthorize("hasAnyAuthority('ROLE_HR_ADMIN', 'HR_ADMIN')")
+    public ResponseEntity<ApiResponse<UserProfileResponse>> resetPassword(
+            @PathVariable("id") UUID userId,
+            @Valid @RequestBody ResetPasswordRequest request,
+            Authentication authentication) {
+        UUID adminId = (authentication != null && authentication.getPrincipal() instanceof UUID uuid) ? uuid : null;
+        UserProfileResponse profile = userService.resetUserPassword(userId, request.getNewPassword(), adminId);
+        return ResponseEntity.ok(ApiResponse.success(profile, "User password reset and active sessions revoked"));
     }
 }
 

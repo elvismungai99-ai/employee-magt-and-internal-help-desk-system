@@ -21,6 +21,9 @@ export interface RegisterPayload {
 export const authApi = {
   login: async (payload: LoginPayload): Promise<AuthResponseData> => {
     const res = await apiClient.post<ApiResponse<AuthResponseData>>('/api/auth/login', payload);
+    if (!res.data?.data?.accessToken) {
+      throw new Error('Authentication API returned an unexpected response. Verify VITE_API_BASE_URL and backend connectivity.');
+    }
     return res.data.data;
   },
 
@@ -29,9 +32,24 @@ export const authApi = {
     return res.data;
   },
 
+  getBootstrapStatus: async (): Promise<{ requiresInitialAdmin: boolean }> => {
+    const res = await apiClient.get<ApiResponse<{ requiresInitialAdmin: boolean }>>('/api/auth/bootstrap-status');
+    return res.data?.data ?? { requiresInitialAdmin: false };
+  },
+
   refresh: async (refreshToken: string): Promise<AuthResponseData> => {
     const res = await apiClient.post<ApiResponse<AuthResponseData>>('/api/auth/refresh', { refreshToken });
+    if (!res.data?.data?.accessToken) {
+      throw new Error('Token refresh API returned an unexpected response.');
+    }
     return res.data.data;
+  },
+
+  changePassword: async (currentPassword: string, newPassword: string): Promise<void> => {
+    await apiClient.post<ApiResponse<void>>('/api/auth/change-password', {
+      currentPassword,
+      newPassword,
+    });
   },
 
   logout: async (refreshToken?: string | null): Promise<void> => {

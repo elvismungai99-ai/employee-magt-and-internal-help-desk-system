@@ -8,42 +8,46 @@ on:
 
 jobs:
   backend-verify:
-    name: Backend Compile & Integration Tests
+    name: Backend Compile & Security Unit Tests (Java 21 LTS)
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Set up JDK 19
+      - name: Set up JDK 21 LTS
         uses: actions/setup-java@v4
         with:
-          java-version: '19'
+          java-version: '21'
           distribution: 'temurin'
           cache: maven
 
-      - name: Compile & Package Backend (Spring Boot)
+      - name: Compile Backend & Run Security / Resilience Unit Tests
         working-directory: ./backend
-        run: mvn -B clean compile test-compile
+        run: ./mvnw -B clean test-compile test -Dtest=AuthLoginResilienceTest
 
   frontend-verify:
-    name: Frontend Type-Check & Production Bundle
+    name: Frontend Type-Check, Audit & Production Bundle
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Set up Node.js 20
+      - name: Set up Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
           cache: 'npm'
           cache-dependency-path: frontend/package-lock.json
 
       - name: Install Frontend Dependencies
         working-directory: ./frontend
         run: npm ci
+
+      - name: TypeScript Type Check
+        working-directory: ./frontend
+        run: npx tsc --noEmit
 
       - name: Build Production Frontend Bundle
         working-directory: ./frontend

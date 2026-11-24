@@ -78,6 +78,25 @@ public class LoginRateLimiter {
         attemptsMap.remove(key);
     }
 
+    /**
+     * Clears both account-level and IP-scoped lockout records for a given email address.
+     */
+    public void resetForEmail(String email) {
+        if (email == null || email.isBlank()) {
+            return;
+        }
+        String normalized = email.toLowerCase().trim();
+        String suffix = ":" + normalized;
+        attemptsMap.keySet().removeIf(k -> k.equals("acct:" + normalized) || k.endsWith(suffix));
+    }
+
+    public boolean isEmailLocked(String email) {
+        if (email == null || email.isBlank()) {
+            return false;
+        }
+        return isBlocked("acct:" + email.toLowerCase().trim());
+    }
+
     private void cleanupExpired() {
         Instant now = Instant.now();
         attemptsMap.entrySet().removeIf(entry -> {

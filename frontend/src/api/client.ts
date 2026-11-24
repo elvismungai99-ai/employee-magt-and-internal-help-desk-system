@@ -31,6 +31,10 @@ export const getStoredRefreshToken = (): string | null => {
   return localStorage.getItem(REFRESH_TOKEN_KEY) || sessionStorage.getItem(REFRESH_TOKEN_KEY);
 };
 
+export const isPersistentSession = (): boolean => {
+  return !!localStorage.getItem(REFRESH_TOKEN_KEY);
+};
+
 export const setStoredRefreshToken = (token: string | null, persistent: boolean = false) => {
   if (token) {
     if (persistent) {
@@ -100,10 +104,11 @@ apiClient.interceptors.response.use(
       error.response?.status === 503 ||
       error.response?.status === 504;
 
+    // Only retry safe/idempotent endpoints (never retry POST /api/auth/login to avoid tripping brute-force lockouts)
     const method = originalRequest?.method?.toLowerCase();
     const isRetryableEndpoint =
       method === 'get' ||
-      originalRequest?.url?.includes('/api/auth/') ||
+      originalRequest?.url?.includes('/api/auth/ping') ||
       originalRequest?.url?.includes('/api/admin/jobs/');
 
     if (originalRequest && isNetworkOrGatewayError && isRetryableEndpoint) {
@@ -181,6 +186,13 @@ apiClient.interceptors.response.use(
       } finally {
         isRefreshing = false;
       }
+    }
+
+    if (!error.response && (error.code === 'ERR_NETWORK' || error.message === 'Network Error')) {
+      const currentOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+      error.message = API_BASE_URL
+        ? `Cannot reach the backend server at ${API_BASE_URL}. Ensure the backend service is running and try again.`
+        : `Cannot reach the dev server at ${currentOrigin}. Ensure ./start-dev.sh is running and open http://localhost:5173.`;
     }
 
     return Promise.reject(error);

@@ -18,6 +18,7 @@ import { useAuth } from '../context/AuthContext';
 import { ThemeToggle } from './ThemeToggle';
 import { notificationApi, NotificationItem } from '../api/notificationApi';
 import { authApi } from '../api/authApi';
+import { getApiErrorMessage } from '../api/client';
 import { Modal } from './Modal';
 import { Alert } from './Alert';
 import { formatShortDateTime } from '../utils/dateFormat';
@@ -141,7 +142,7 @@ export const TeamHubHeader: React.FC<TeamHubHeaderProps> = ({
     } catch (err: any) {
       setPwdBanner({
         type: 'error',
-        message: err.response?.data?.message || 'Failed to change password. Check your current password and complexity requirements.',
+        message: getApiErrorMessage(err, 'Failed to change password. Check your current password and complexity requirements.'),
       });
     } finally {
       setPwdSubmitting(false);

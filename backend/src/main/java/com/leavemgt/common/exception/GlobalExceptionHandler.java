@@ -79,12 +79,17 @@ public class GlobalExceptionHandler {
     public ResponseEntity<ApiResponse<Map<String, String>>> handleValidationExceptions(MethodArgumentNotValidException ex) {
         Map<String, String> errors = new HashMap<>();
         ex.getBindingResult().getAllErrors().forEach(error -> {
-            String fieldName = ((FieldError) error).getField();
+            String fieldName = error instanceof FieldError fe ? fe.getField() : error.getObjectName();
             String errorMessage = error.getDefaultMessage();
             errors.put(fieldName, errorMessage);
         });
+        String details = errors.values().stream()
+                .filter(msg -> msg != null && !msg.isBlank())
+                .distinct()
+                .collect(java.util.stream.Collectors.joining("; "));
+        String summaryMessage = details.isEmpty() ? "Validation failed" : "Validation failed: " + details;
         return ResponseEntity.status(HttpStatus.BAD_REQUEST)
-                .body(new ApiResponse<>(false, "Validation failed", errors, java.time.LocalDateTime.now()));
+                .body(new ApiResponse<>(false, summaryMessage, errors, java.time.LocalDateTime.now()));
     }
 
     @ExceptionHandler({

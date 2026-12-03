@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { authApi } from '../api/authApi';
+import { getApiErrorMessage } from '../api/client';
 import { Department } from '../types';
 import { Alert } from '../components/Alert';
 import { Eye, EyeOff, ShieldCheck } from 'lucide-react';
@@ -110,7 +111,7 @@ export const RegisterPage: React.FC = () => {
       setRegisteredRole(regRes?.data?.assignedRole || formData.role);
       setIsSuccess(true);
     } catch (err: any) {
-      const msg = err.response?.data?.message || err.message || 'Registration failed. Please review your details.';
+      const msg = getApiErrorMessage(err, 'Registration failed. Please review your details.');
       setError(msg);
     } finally {
       setIsSubmitting(false);

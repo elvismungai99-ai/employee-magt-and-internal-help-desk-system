@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { adminApi } from '../api/adminApi';
+import { getApiErrorMessage, validateStrongPassword } from '../api/client';
 import { leaveApi } from '../api/leaveApi';
 import { helpdeskApi } from '../api/helpdeskApi';
 import { useAuth } from '../context/AuthContext';
@@ -42,6 +43,8 @@ import {
   Users,
   Sliders,
   UserX,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 
 export const AdminDashboardPage: React.FC = () => {
@@ -136,6 +139,8 @@ export const AdminDashboardPage: React.FC = () => {
     queueIds: [] as string[],
   });
   const [isCreatingUser, setIsCreatingUser] = useState(false);
+  const [createUserError, setCreateUserError] = useState<string | null>(null);
+  const [showCreatePassword, setShowCreatePassword] = useState(false);
 
   const [editingUser, setEditingUser] = useState<UserProfile | null>(null);
   const [editUserForm, setEditUserForm] = useState({
@@ -226,6 +231,7 @@ export const AdminDashboardPage: React.FC = () => {
   const [resetPwdUser, setResetPwdUser] = useState<UserProfile | null>(null);
   const [resetPwdValue, setResetPwdValue] = useState<string>('');
   const [isResettingPwd, setIsResettingPwd] = useState<boolean>(false);
+  const [resetPwdError, setResetPwdError] = useState<string | null>(null);
   const [unlockingUserId, setUnlockingUserId] = useState<string | null>(null);
 
   // Feedback Alert
@@ -310,12 +316,31 @@ export const AdminDashboardPage: React.FC = () => {
 
   const handleCreateUserSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setCreateUserError(null);
+
+    const trimmedFirst = createUserForm.firstName.trim();
+    const trimmedLast = createUserForm.lastName.trim();
+    const trimmedEmail = createUserForm.email.trim();
+    if (!trimmedFirst || !trimmedLast) {
+      setCreateUserError('First name and last name are required.');
+      return;
+    }
+    if (!trimmedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      setCreateUserError('Please enter a valid work email address.');
+      return;
+    }
+    const passwordCheckError = validateStrongPassword(createUserForm.password);
+    if (passwordCheckError) {
+      setCreateUserError(passwordCheckError);
+      return;
+    }
+
     setIsCreatingUser(true);
     try {
       await adminApi.createUser({
-        firstName: createUserForm.firstName.trim(),
-        lastName: createUserForm.lastName.trim(),
-        email: createUserForm.email.trim(),
+        firstName: trimmedFirst,
+        lastName: trimmedLast,
+        email: trimmedEmail,
         password: createUserForm.password,
         jobTitle: createUserForm.jobTitle.trim() || undefined,
         phone: createUserForm.phone.trim() || undefined,
@@ -327,9 +352,11 @@ export const AdminDashboardPage: React.FC = () => {
       });
       setPageAlert({
         type: 'success',
-        message: `Employee account created for ${createUserForm.email} and leave balances initialized.`,
+        message: `Employee account created for ${trimmedEmail} and leave balances initialized.`,
       });
       setIsCreateUserOpen(false);
+      setCreateUserError(null);
+      setShowCreatePassword(false);
       setCreateUserForm({
         firstName: '',
         lastName: '',
@@ -345,10 +372,7 @@ export const AdminDashboardPage: React.FC = () => {
       });
       await loadAdminData(true);
     } catch (err: any) {
-      setPageAlert({
-        type: 'error',
-        message: err.response?.data?.message || 'Failed to create user account.',
-      });
+      setCreateUserError(getApiErrorMessage(err, 'Failed to create user account.'));
     } finally {
       setIsCreatingUser(false);
     }
@@ -740,6 +764,12 @@ export const AdminDashboardPage: React.FC = () => {
   const handleConfirmResetPassword = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!resetPwdUser) return;
+    setResetPwdError(null);
+    const pwdIssue = validateStrongPassword(resetPwdValue);
+    if (pwdIssue) {
+      setResetPwdError(pwdIssue);
+      return;
+    }
     setIsResettingPwd(true);
     try {
       await adminApi.resetUserPassword(resetPwdUser.id, resetPwdValue);
@@ -749,12 +779,10 @@ export const AdminDashboardPage: React.FC = () => {
       });
       setResetPwdUser(null);
       setResetPwdValue('');
+      setResetPwdError(null);
       await loadAdminData(true);
     } catch (err: any) {
-      setPageAlert({
-        type: 'error',
-        message: err.response?.data?.message || 'Failed to reset user password.',
-      });
+      setResetPwdError(getApiErrorMessage(err, 'Failed to reset user password.'));
     } finally {
       setIsResettingPwd(false);
     }
@@ -1031,7 +1059,7 @@ export const AdminDashboardPage: React.FC = () => {
     } catch (err: any) {
       setPageAlert({
         type: 'error',
-        message: err.response?.data?.message || 'Failed to assign manager.',
+        message: getApiErrorMessage(err, 'Failed to assign manager.'),
       });
     } finally {
       setIsAssigning(false);
@@ -1106,7 +1134,8 @@ export const AdminDashboardPage: React.FC = () => {
   };
 
   const safeUsers = Array.isArray(users) ? users : [];
-  const eligibleManagers = safeUsers.filter((u) =>
+  const activeUsers = safeUsers.filter((u) => u.status === 'ACTIVE');
+  const eligibleManagers = activeUsers.filter((u) =>
     Array.isArray(u.roles) && u.roles.some((r) =>
       ['LINE_MANAGER', 'HR_ADMIN', 'ROLE_LINE_MANAGER', 'ROLE_HR_ADMIN', 'MANAGER'].includes(typeof r === 'string' ? r : (r as any)?.name)
     )
@@ -2228,7 +2257,7 @@ export const AdminDashboardPage: React.FC = () => {
               className="block w-full px-3 py-2 border border-teal-200 rounded-lg text-sm focus:ring-1 focus:ring-[#0e4a5c] focus:border-[#0e4a5c] bg-white text-slate-950"
             >
               <option value="">-- Choose Employee --</option>
-              {users.map((u) => (
+              {activeUsers.map((u) => (
                 <option key={u.id} value={u.id}>
                   {u.firstName} {u.lastName} ({u.email}) - {u.roles.join(', ')}
                 </option>
@@ -2249,11 +2278,13 @@ export const AdminDashboardPage: React.FC = () => {
               className="block w-full px-3 py-2 border border-teal-200 rounded-lg text-sm focus:ring-1 focus:ring-[#0e4a5c] focus:border-[#0e4a5c] bg-white text-slate-950"
             >
               <option value="">-- Choose Manager --</option>
-              {eligibleManagers.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.firstName} {m.lastName} ({m.email}) - {m.roles.join(', ')}
-                </option>
-              ))}
+              {eligibleManagers
+                .filter((m) => m.id !== assignForm.employeeId)
+                .map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.firstName} {m.lastName} ({m.email}) - {m.roles.join(', ')}
+                  </option>
+                ))}
             </select>
           </div>
 
@@ -2318,7 +2349,10 @@ export const AdminDashboardPage: React.FC = () => {
 
             <button
               type="button"
-              onClick={() => setIsCreateUserOpen(true)}
+              onClick={() => {
+                setCreateUserError(null);
+                setIsCreateUserOpen(true);
+              }}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#0e4a5c] hover:bg-[#083543] text-white rounded-lg text-xs font-semibold transition shadow-xs cursor-pointer"
             >
               <Plus className="h-3.5 w-3.5" />
@@ -3125,12 +3159,16 @@ export const AdminDashboardPage: React.FC = () => {
             if (!isResettingPwd) {
               setResetPwdUser(null);
               setResetPwdValue('');
+              setResetPwdError(null);
             }
           }}
           title="Reset Employee Password"
           maxWidth="sm"
         >
           <form onSubmit={handleConfirmResetPassword} className="space-y-4">
+            {resetPwdError && (
+              <Alert type="error" message={resetPwdError} onClose={() => setResetPwdError(null)} />
+            )}
             <p className="text-xs text-slate-600">
               Set a new temporary password for <strong>{resetPwdUser.fullName || resetPwdUser.email}</strong> ({resetPwdUser.email}).
               All active refresh tokens for this user will be revoked and any login rate-limit lockouts will be cleared.
@@ -3145,11 +3183,14 @@ export const AdminDashboardPage: React.FC = () => {
                 type="password"
                 required
                 minLength={8}
-                maxLength={128}
+                maxLength={72}
                 autoComplete="new-password"
                 value={resetPwdValue}
-                onChange={(e) => setResetPwdValue(e.target.value)}
-                placeholder="Minimum 8 characters"
+                onChange={(e) => {
+                  setResetPwdValue(e.target.value);
+                  if (resetPwdError) setResetPwdError(null);
+                }}
+                placeholder="Min 8 chars: upper, lower, digit, symbol"
                 className="block w-full px-3 py-2 border border-teal-200 rounded-lg text-xs focus:ring-1 focus:ring-[#0e4a5c] focus:border-[#0e4a5c] bg-white text-slate-950"
               />
             </div>
@@ -3161,6 +3202,7 @@ export const AdminDashboardPage: React.FC = () => {
                 onClick={() => {
                   setResetPwdUser(null);
                   setResetPwdValue('');
+                  setResetPwdError(null);
                 }}
                 className="px-3 py-1.5 border border-teal-200 rounded-lg text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
               >
@@ -3181,11 +3223,19 @@ export const AdminDashboardPage: React.FC = () => {
       {/* Create Employee Modal */}
       <Modal
         isOpen={isCreateUserOpen}
-        onClose={() => !isCreatingUser && setIsCreateUserOpen(false)}
+        onClose={() => {
+          if (!isCreatingUser) {
+            setIsCreateUserOpen(false);
+            setCreateUserError(null);
+          }
+        }}
         title="Create Employee Account"
         maxWidth="lg"
       >
         <form onSubmit={handleCreateUserSubmit} className="space-y-4">
+          {createUserError && (
+            <Alert type="error" message={createUserError} onClose={() => setCreateUserError(null)} />
+          )}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label htmlFor="create-first-name" className="block text-xs font-semibold text-slate-900 mb-1">
@@ -3196,7 +3246,10 @@ export const AdminDashboardPage: React.FC = () => {
                 type="text"
                 required
                 value={createUserForm.firstName}
-                onChange={(e) => setCreateUserForm({ ...createUserForm, firstName: e.target.value })}
+                onChange={(e) => {
+                  setCreateUserForm({ ...createUserForm, firstName: e.target.value });
+                  if (createUserError) setCreateUserError(null);
+                }}
                 className="block w-full px-3 py-2 border border-teal-200 rounded-lg text-xs bg-white text-slate-950"
               />
             </div>
@@ -3209,7 +3262,10 @@ export const AdminDashboardPage: React.FC = () => {
                 type="text"
                 required
                 value={createUserForm.lastName}
-                onChange={(e) => setCreateUserForm({ ...createUserForm, lastName: e.target.value })}
+                onChange={(e) => {
+                  setCreateUserForm({ ...createUserForm, lastName: e.target.value });
+                  if (createUserError) setCreateUserError(null);
+                }}
                 className="block w-full px-3 py-2 border border-teal-200 rounded-lg text-xs bg-white text-slate-950"
               />
             </div>
@@ -3225,7 +3281,10 @@ export const AdminDashboardPage: React.FC = () => {
                 type="email"
                 required
                 value={createUserForm.email}
-                onChange={(e) => setCreateUserForm({ ...createUserForm, email: e.target.value })}
+                onChange={(e) => {
+                  setCreateUserForm({ ...createUserForm, email: e.target.value });
+                  if (createUserError) setCreateUserError(null);
+                }}
                 className="block w-full px-3 py-2 border border-teal-200 rounded-lg text-xs bg-white text-slate-950"
               />
             </div>
@@ -3233,17 +3292,34 @@ export const AdminDashboardPage: React.FC = () => {
               <label htmlFor="create-password" className="block text-xs font-semibold text-slate-900 mb-1">
                 Initial Password <span className="text-rose-500">*</span>
               </label>
-              <input
-                id="create-password"
-                type="password"
-                required
-                minLength={8}
-                autoComplete="new-password"
-                value={createUserForm.password}
-                onChange={(e) => setCreateUserForm({ ...createUserForm, password: e.target.value })}
-                placeholder="Min 8 chars, upper, lower, digit, symbol"
-                className="block w-full px-3 py-2 border border-teal-200 rounded-lg text-xs bg-white text-slate-950"
-              />
+              <div className="relative">
+                <input
+                  id="create-password"
+                  type={showCreatePassword ? 'text' : 'password'}
+                  required
+                  minLength={8}
+                  maxLength={72}
+                  autoComplete="new-password"
+                  value={createUserForm.password}
+                  onChange={(e) => {
+                    setCreateUserForm({ ...createUserForm, password: e.target.value });
+                    if (createUserError) setCreateUserError(null);
+                  }}
+                  placeholder="e.g. Staff@2026!"
+                  className="block w-full px-3 pr-9 py-2 border border-teal-200 rounded-lg text-xs bg-white text-slate-950"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowCreatePassword(!showCreatePassword)}
+                  aria-label={showCreatePassword ? 'Hide initial password' : 'Show initial password'}
+                  className="absolute inset-y-0 right-0 pr-2.5 flex items-center text-slate-400 hover:text-slate-600 cursor-pointer"
+                >
+                  {showCreatePassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                </button>
+              </div>
+              <p className="mt-1 text-xs text-slate-500">
+                Requires 8+ chars with uppercase, lowercase, number, and symbol (no spaces).
+              </p>
             </div>
           </div>
 
@@ -3363,7 +3439,10 @@ export const AdminDashboardPage: React.FC = () => {
             <button
               type="button"
               disabled={isCreatingUser}
-              onClick={() => setIsCreateUserOpen(false)}
+              onClick={() => {
+                setIsCreateUserOpen(false);
+                setCreateUserError(null);
+              }}
               className="px-3 py-1.5 border border-teal-200 rounded-lg text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
             >
               Cancel

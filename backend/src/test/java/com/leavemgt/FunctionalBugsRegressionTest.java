@@ -759,4 +759,31 @@ class FunctionalBugsRegressionTest {
         assertThat(slackCopy.getReadAt()).isNotNull();
         assertThat(emailCopy.getReadAt()).isNotNull();
     }
+
+    @Test
+    @DisplayName("Validation errors surface field-specific reason in message alongside data map")
+    void validationErrorsIncludeSpecificFieldDetailsInMessage() throws Exception {
+        com.leavemgt.identity.service.UserService userService = mock(com.leavemgt.identity.service.UserService.class);
+        MockMvc userMvc = MockMvcBuilders
+                .standaloneSetup(new com.leavemgt.identity.controller.UserController(userService))
+                .setControllerAdvice(new com.leavemgt.common.exception.GlobalExceptionHandler())
+                .build();
+
+        String weakPasswordPayload = """
+                {
+                  "firstName": "Test",
+                  "lastName": "User",
+                  "email": "test.user@org.local",
+                  "password": "password123",
+                  "roleName": "EMPLOYEE"
+                }
+                """;
+
+        userMvc.perform(post("/api/identity/users")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(weakPasswordPayload))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("Password must be 8-72 characters")))
+                .andExpect(jsonPath("$.data.password").value(org.hamcrest.Matchers.containsString("Password must be 8-72 characters")));
+    }
 }

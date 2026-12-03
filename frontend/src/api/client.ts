@@ -302,3 +302,56 @@ apiClient.interceptors.response.use(
     return Promise.reject(error);
   }
 );
+
+const COMMON_WEAK_PASSWORDS = new Set([
+  '12345678',
+  '123456789',
+  '1234567890',
+  'password',
+  'password1',
+  'password123',
+  'qwerty123',
+  'admin123',
+  'letmein123',
+  'welcome1',
+]);
+
+export const validateStrongPassword = (password: string): string | null => {
+  if (!password || password.length < 8 || password.length > 72) {
+    return 'Password must be 8–72 characters long.';
+  }
+  if (/\s/.test(password)) {
+    return 'Password cannot contain spaces or whitespace.';
+  }
+  if (COMMON_WEAK_PASSWORDS.has(password.toLowerCase())) {
+    return 'This password is too common. Choose a stronger password.';
+  }
+  if (!/[A-Z]/.test(password) || !/[a-z]/.test(password) || !/[0-9]/.test(password) || !/[^A-Za-z0-9]/.test(password)) {
+    return 'Password must include uppercase, lowercase, a digit, and a special character (e.g., !@#$%).';
+  }
+  return null;
+};
+
+export const getApiErrorMessage = (err: any, fallback: string): string => {
+  const payload = err?.response?.data;
+  const baseMessage = typeof payload?.message === 'string' && payload.message.trim() ? payload.message.trim() : '';
+  const fieldErrors = payload?.data;
+
+  if (fieldErrors && typeof fieldErrors === 'object' && !Array.isArray(fieldErrors)) {
+    const entries = Object.values(fieldErrors).filter((v): v is string => typeof v === 'string' && v.trim().length > 0);
+    if (entries.length > 0) {
+      if (!baseMessage || baseMessage === 'Validation failed') {
+        return entries.join('; ');
+      }
+      return baseMessage;
+    }
+  }
+
+  if (baseMessage) {
+    return baseMessage;
+  }
+  if (typeof err?.message === 'string' && err.message.trim() && !/^Request failed with status code \d+$/.test(err.message)) {
+    return err.message;
+  }
+  return fallback;
+};

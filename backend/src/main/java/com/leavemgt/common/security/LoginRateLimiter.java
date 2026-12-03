@@ -3,6 +3,7 @@ package com.leavemgt.common.security;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -11,6 +12,9 @@ public class LoginRateLimiter {
 
     @Value("${app.auth.max-failed-attempts:5}")
     private int maxFailedAttempts;
+
+    @Value("${app.auth.base-backoff-seconds:5}")
+    private long baseBackoffSeconds = 5;
 
     @Value("${app.auth.lockout-duration-minutes:15}")
     private int lockoutDurationMinutes;
@@ -39,16 +43,19 @@ public class LoginRateLimiter {
         }
 
         if (details.lockoutUntil != null) {
-            if (Instant.now().isBefore(details.lockoutUntil)) {
-                return true; // Still locked out
-            } else {
-                // Lockout period expired
-                attemptsMap.remove(key);
-                return false;
-            }
+            return Instant.now().isBefore(details.lockoutUntil);
         }
 
-        return details.attempts >= maxFailedAttempts;
+        return false;
+    }
+
+    public long getRemainingCooldownSeconds(String key) {
+        AttemptDetails details = attemptsMap.get(key);
+        if (details == null || details.lockoutUntil == null) {
+            return 0L;
+        }
+        long seconds = Duration.between(Instant.now(), details.lockoutUntil).getSeconds();
+        return Math.max(0L, seconds + 1);
     }
 
     public void recordFailedAttempt(String key) {
@@ -61,14 +68,26 @@ public class LoginRateLimiter {
         }
 
         attemptsMap.compute(key, (k, details) -> {
+            Instant now = Instant.now();
             if (details == null) {
-                return new AttemptDetails(1);
+                details = new AttemptDetails(1);
+            } else {
+                // Reset stale counter after extended inactivity
+                long staleWindowSeconds = Math.max(60L, lockoutDurationMinutes * 60L);
+                if (details.lastAttemptAt != null && now.isAfter(details.lastAttemptAt.plusSeconds(staleWindowSeconds))) {
+                    details = new AttemptDetails(1);
+                } else {
+                    details.attempts++;
+                    details.lastAttemptAt = now;
+                }
             }
 
-            details.attempts++;
-            details.lastAttemptAt = Instant.now();
             if (details.attempts >= maxFailedAttempts) {
-                details.lockoutUntil = Instant.now().plusSeconds(lockoutDurationMinutes * 60L);
+                long base = Math.max(1L, baseBackoffSeconds);
+                long maxCooldown = Math.max(base, lockoutDurationMinutes * 60L);
+                int exponent = Math.min(details.attempts - maxFailedAttempts, 10);
+                long delaySeconds = Math.min(maxCooldown, base * (1L << exponent));
+                details.lockoutUntil = now.plusSeconds(delaySeconds);
             }
             return details;
         });
@@ -78,8 +97,38 @@ public class LoginRateLimiter {
         attemptsMap.remove(key);
     }
 
+    public boolean isOverCeiling(String key, int maxAttemptsInWindow, long windowSeconds) {
+        AttemptDetails details = attemptsMap.get(key);
+        if (details == null || details.lastAttemptAt == null) {
+            return false;
+        }
+        if (Instant.now().isAfter(details.lastAttemptAt.plusSeconds(windowSeconds))) {
+            attemptsMap.remove(key);
+            return false;
+        }
+        return details.attempts >= maxAttemptsInWindow;
+    }
+
+    public void recordAttemptInWindow(String key, long windowSeconds) {
+        if (attemptsMap.size() >= maxEntries) {
+            cleanupExpired();
+            if (attemptsMap.size() >= maxEntries) {
+                return;
+            }
+        }
+        attemptsMap.compute(key, (k, details) -> {
+            Instant now = Instant.now();
+            if (details == null || details.lastAttemptAt == null || now.isAfter(details.lastAttemptAt.plusSeconds(windowSeconds))) {
+                return new AttemptDetails(1);
+            }
+            details.attempts++;
+            details.lastAttemptAt = now;
+            return details;
+        });
+    }
+
     /**
-     * Clears both account-level and IP-scoped lockout records for a given email address.
+     * Clears rate-limit records for a given email address (e.g. upon admin unlock/password reset).
      */
     public void resetForEmail(String email) {
         if (email == null || email.isBlank()) {
@@ -94,15 +143,17 @@ public class LoginRateLimiter {
         if (email == null || email.isBlank()) {
             return false;
         }
-        return isBlocked("acct:" + email.toLowerCase().trim());
+        String suffix = ":" + email.toLowerCase().trim();
+        return attemptsMap.entrySet().stream()
+                .filter(e -> e.getKey().equals("acct:" + email.toLowerCase().trim()) || e.getKey().endsWith(suffix))
+                .anyMatch(e -> e.getValue().lockoutUntil != null && Instant.now().isBefore(e.getValue().lockoutUntil));
     }
 
     private void cleanupExpired() {
         Instant now = Instant.now();
         attemptsMap.entrySet().removeIf(entry -> {
             AttemptDetails d = entry.getValue();
-            // Expired lockout or inactive for more than lockout duration
-            boolean lockoutPassed = d.lockoutUntil != null && now.isAfter(d.lockoutUntil);
+            boolean lockoutPassed = d.lockoutUntil != null && now.isAfter(d.lockoutUntil.plusSeconds(lockoutDurationMinutes * 60L));
             boolean inactive = d.lastAttemptAt != null && now.isAfter(d.lastAttemptAt.plusSeconds(lockoutDurationMinutes * 60L));
             return lockoutPassed || inactive;
         });

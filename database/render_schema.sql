@@ -157,6 +157,7 @@ CREATE TABLE helpdesk.ticket_categories (
     code character varying(30) NOT NULL,
     description text,
     default_priority character varying(20) DEFAULT 'MEDIUM'::character varying NOT NULL,
+    default_queue_id uuid,
     is_active boolean DEFAULT true NOT NULL,
     created_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL,
     CONSTRAINT ticket_categories_default_priority_check CHECK (((default_priority)::text = ANY ((ARRAY['LOW'::character varying, 'MEDIUM'::character varying, 'HIGH'::character varying, 'URGENT'::character varying])::text[])))
@@ -283,6 +284,7 @@ CREATE TABLE identity.refresh_tokens (
     token_hash character varying(255) NOT NULL,
     expires_at timestamp with time zone NOT NULL,
     revoked_at timestamp with time zone,
+    replaced_by_token_hash character varying(255),
     created_at timestamp with time zone DEFAULT now() NOT NULL
 );
 
@@ -365,6 +367,7 @@ CREATE TABLE identity.users (
     job_title character varying(100),
     phone character varying(50),
     status character varying(20) DEFAULT 'ACTIVE'::character varying NOT NULL,
+    token_version integer DEFAULT 0 NOT NULL,
     created_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL,
     updated_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL,
     CONSTRAINT users_status_check CHECK (((status)::text = ANY ((ARRAY['ACTIVE'::character varying, 'INACTIVE'::character varying, 'SUSPENDED'::character varying, 'PENDING_APPROVAL'::character varying, 'REJECTED'::character varying])::text[])))
@@ -424,8 +427,9 @@ CREATE TABLE leave.leave_balances (
     used_days numeric(5,2) DEFAULT 0.00 NOT NULL,
     pending_days numeric(5,2) DEFAULT 0.00 NOT NULL,
     carried_over_days numeric(5,2) DEFAULT 0.00 NOT NULL,
+    comp_off_days numeric(5,2) DEFAULT 0.00 NOT NULL,
     updated_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL,
-    CONSTRAINT chk_balance_integrity CHECK ((used_days <= (accrued_days + carried_over_days)))
+    CONSTRAINT chk_balance_integrity CHECK ((used_days <= (accrued_days + carried_over_days + comp_off_days)))
 );
 
 
@@ -465,6 +469,9 @@ CREATE TABLE leave.leave_requests (
     reason text NOT NULL,
     status character varying(30) DEFAULT 'SUBMITTED'::character varying NOT NULL,
     attachment_url text,
+    document_type character varying(100),
+    document_number character varying(100),
+    medical_cert_issue_date date,
     created_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL,
     updated_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL,
     CONSTRAINT chk_leave_dates CHECK ((end_date >= start_date)),
@@ -485,6 +492,7 @@ CREATE TABLE leave.leave_types (
     description text,
     is_paid boolean DEFAULT true NOT NULL,
     requires_attachment boolean DEFAULT false NOT NULL,
+    is_encashable boolean DEFAULT false NOT NULL,
     is_active boolean DEFAULT true NOT NULL,
     created_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL
 );
@@ -541,10 +549,11 @@ CREATE TABLE platform.notifications (
     channel character varying(20) NOT NULL,
     status character varying(20) DEFAULT 'PENDING'::character varying NOT NULL,
     sent_at timestamp with time zone,
+    read_at timestamp with time zone,
     message text,
     created_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL,
     CONSTRAINT notifications_channel_check CHECK (((channel)::text = ANY ((ARRAY['EMAIL'::character varying, 'SLACK'::character varying])::text[]))),
-    CONSTRAINT notifications_status_check CHECK (((status)::text = ANY ((ARRAY['PENDING'::character varying, 'SENT'::character varying, 'FAILED'::character varying])::text[])))
+    CONSTRAINT notifications_status_check CHECK (((status)::text = ANY ((ARRAY['PENDING'::character varying, 'SENT'::character varying, 'SKIPPED'::character varying, 'FAILED'::character varying])::text[])))
 );
 
 

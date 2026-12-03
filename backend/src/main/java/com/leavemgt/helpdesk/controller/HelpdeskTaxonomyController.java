@@ -84,6 +84,15 @@ public class HelpdeskTaxonomyController {
                 .body(ApiResponse.success(response, "Support agent added to queue successfully"));
     }
 
+    @DeleteMapping("/queues/{queueId}/members/{agentUserId}")
+    @PreAuthorize("hasAnyAuthority('ROLE_HR_ADMIN', 'HR_ADMIN')")
+    public ResponseEntity<ApiResponse<Void>> removeQueueMember(
+            @PathVariable("queueId") UUID queueId,
+            @PathVariable("agentUserId") UUID agentUserId) {
+        taxonomyService.removeAgentFromQueue(queueId, agentUserId);
+        return ResponseEntity.ok(ApiResponse.success(null, "Support agent removed from queue successfully"));
+    }
+
     // =========================================================================
     // 4. SLA POLICIES
     // =========================================================================
@@ -101,6 +110,15 @@ public class HelpdeskTaxonomyController {
         SlaPolicyResponse response = taxonomyService.createSlaPolicy(request);
         return ResponseEntity.status(HttpStatus.CREATED)
                 .body(ApiResponse.success(response, "SLA policy created successfully"));
+    }
+
+    @PutMapping("/sla-policies/{id}")
+    @PreAuthorize("hasAnyAuthority('ROLE_HR_ADMIN', 'HR_ADMIN')")
+    public ResponseEntity<ApiResponse<SlaPolicyResponse>> updateSlaPolicy(
+            @PathVariable("id") UUID id,
+            @Valid @RequestBody CreateSlaPolicyRequest request) {
+        SlaPolicyResponse response = taxonomyService.updateSlaPolicy(id, request);
+        return ResponseEntity.ok(ApiResponse.success(response, "SLA policy updated successfully"));
     }
 
     private UUID extractUserId(Authentication authentication) {

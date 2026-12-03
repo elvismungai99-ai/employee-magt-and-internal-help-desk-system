@@ -138,6 +138,13 @@ export const LoginPage: React.FC = () => {
                 />
                 <span className="ml-2 font-medium">Keep me signed in</span>
               </label>
+
+              <Link
+                to="/forgot-password"
+                className="text-xs font-semibold text-[#0e4a5c] hover:underline transition"
+              >
+                Forgot password?
+              </Link>
             </div>
 
             <button

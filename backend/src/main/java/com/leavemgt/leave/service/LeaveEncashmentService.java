@@ -32,6 +32,9 @@ public class LeaveEncashmentService {
     private final BalanceTransactionRepository transactionRepository;
     private final UserRepository userRepository;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.leavemgt.platform.service.AuditLogService auditLogService;
+
     public LeaveEncashmentService(LeaveEncashmentRequestRepository encashmentRepository,
                                   LeaveBalanceRepository balanceRepository,
                                   LeaveTypeRepository typeRepository,
@@ -60,6 +63,10 @@ public class LeaveEncashmentService {
             throw new IllegalArgumentException("Leave type is inactive");
         }
 
+        if (!Boolean.TRUE.equals(leaveType.getIsEncashable())) {
+            throw new IllegalArgumentException("Leave type '" + leaveType.getName() + "' is not eligible for cash encashment");
+        }
+
         BigDecimal days = request.getDaysRequested();
         if (days == null || days.compareTo(new BigDecimal("0.50")) < 0) {
             throw new IllegalArgumentException("Minimum leave encashment request is 0.5 days");
@@ -77,6 +84,11 @@ public class LeaveEncashmentService {
                     days, availableDays));
         }
 
+        // Reserve requested days immediately so concurrent/multiple pending requests cannot overdraw balance
+        BigDecimal currentPending = balance.getPendingDays() != null ? balance.getPendingDays() : BigDecimal.ZERO;
+        balance.setPendingDays(currentPending.add(days));
+        balanceRepository.save(balance);
+
         LeaveEncashmentRequest encashment = LeaveEncashmentRequest.builder()
                 .user(employee)
                 .leaveType(leaveType)
@@ -87,6 +99,10 @@ public class LeaveEncashmentService {
                 .build();
 
         LeaveEncashmentRequest saved = encashmentRepository.save(encashment);
+        if (auditLogService != null) {
+            auditLogService.log(employee.getId(), employee.getEmail(), "ENCASHMENT_SUBMITTED", "LEAVE_ENCASHMENT",
+                    saved.getId().toString(), "Submitted encashment request for " + days + " days of " + leaveType.getName(), null);
+        }
         log.info("Leave encashment request submitted by {} for {} days of {}",
                 employee.getEmail(), days, leaveType.getName());
         return mapToResponse(saved);
@@ -100,10 +116,16 @@ public class LeaveEncashmentService {
     }
 
     @Transactional(readOnly = true)
-    public List<LeaveEncashmentResponse> getPendingRequests() {
+    public List<LeaveEncashmentResponse> getPendingRequests(UUID callerId) {
         return encashmentRepository.findByStatusOrderByCreatedAtDesc(EncashmentStatus.PENDING).stream()
+                .filter(req -> callerId == null || !req.getUser().getId().equals(callerId))
                 .map(this::mapToResponse)
                 .collect(Collectors.toList());
+    }
+
+    @Transactional(readOnly = true)
+    public List<LeaveEncashmentResponse> getPendingRequests() {
+        return getPendingRequests(null);
     }
 
     @Transactional(readOnly = true)
@@ -119,8 +141,12 @@ public class LeaveEncashmentService {
             throw new AccessDeniedException("Only HR Administrators are authorized to approve leave encashment requests");
         }
 
-        LeaveEncashmentRequest encashment = encashmentRepository.findById(encashmentId)
+        LeaveEncashmentRequest encashment = encashmentRepository.findByIdWithLock(encashmentId)
                 .orElseThrow(() -> new IllegalArgumentException("Encashment request not found with ID: " + encashmentId));
+
+        if (encashment.getUser().getId().equals(callerId)) {
+            throw new AccessDeniedException("Self-approval of your own leave encashment payout is not permitted");
+        }
 
         if (encashment.getStatus() != EncashmentStatus.PENDING) {
             throw new IllegalStateException("Encashment request is already " + encashment.getStatus());
@@ -134,14 +160,23 @@ public class LeaveEncashmentService {
                 .orElseThrow(() -> new IllegalStateException("Leave balance record not found for encashment processing"));
 
         BigDecimal requestedDays = encashment.getDaysRequested();
-        if (requestedDays.compareTo(balance.getAvailableDays()) > 0) {
+        BigDecimal currentPending = balance.getPendingDays() != null ? balance.getPendingDays() : BigDecimal.ZERO;
+        BigDecimal newPending = currentPending.subtract(requestedDays);
+        if (newPending.compareTo(BigDecimal.ZERO) < 0) {
+            newPending = BigDecimal.ZERO;
+        }
+        balance.setPendingDays(newPending);
+
+        BigDecimal currentUsed = balance.getUsedDays() != null ? balance.getUsedDays() : BigDecimal.ZERO;
+        BigDecimal newUsed = currentUsed.add(requestedDays);
+        if (newUsed.compareTo(balance.getTotalPoolDays()) > 0) {
             throw new IllegalStateException(String.format(
-                    "Cannot approve encashment: Available balance (%s) is now less than requested encashment days (%s)",
-                    balance.getAvailableDays(), requestedDays));
+                    "Cannot approve encashment: Remaining balance (%s) is insufficient for requested encashment days (%s)",
+                    balance.getTotalPoolDays().subtract(currentUsed), requestedDays));
         }
 
         // Deduct from balance
-        balance.setUsedDays(balance.getUsedDays().add(requestedDays));
+        balance.setUsedDays(newUsed);
         balanceRepository.save(balance);
 
         // Record balance transaction
@@ -163,6 +198,12 @@ public class LeaveEncashmentService {
         encashment.setComments(comment);
         LeaveEncashmentRequest updated = encashmentRepository.save(encashment);
 
+        if (auditLogService != null) {
+            auditLogService.log(hrAdmin.getId(), hrAdmin.getEmail(), "ENCASHMENT_APPROVED", "LEAVE_ENCASHMENT",
+                    updated.getId().toString(),
+                    String.format("Approved leave encashment (%s days) for %s", requestedDays, encashment.getUser().getEmail()), null);
+        }
+
         log.info("Encashment request {} APPROVED by {} for employee {} ({} days deducted)",
                 encashmentId, hrAdmin.getEmail(), encashment.getUser().getEmail(), requestedDays);
         return mapToResponse(updated);
@@ -174,8 +215,12 @@ public class LeaveEncashmentService {
             throw new AccessDeniedException("Only HR Administrators are authorized to reject leave encashment requests");
         }
 
-        LeaveEncashmentRequest encashment = encashmentRepository.findById(encashmentId)
+        LeaveEncashmentRequest encashment = encashmentRepository.findByIdWithLock(encashmentId)
                 .orElseThrow(() -> new IllegalArgumentException("Encashment request not found with ID: " + encashmentId));
+
+        if (encashment.getUser().getId().equals(callerId)) {
+            throw new AccessDeniedException("Self-rejection of your own leave encashment request is not permitted");
+        }
 
         if (encashment.getStatus() != EncashmentStatus.PENDING) {
             throw new IllegalStateException("Encashment request is already " + encashment.getStatus());
@@ -184,12 +229,31 @@ public class LeaveEncashmentService {
         User hrAdmin = userRepository.findById(callerId)
                 .orElseThrow(() -> new IllegalArgumentException("HR Admin user not found: " + callerId));
 
+        // Release pending hold placed at submission
+        balanceRepository.findByUserIdAndLeaveTypeIdAndYearWithLock(
+                encashment.getUser().getId(), encashment.getLeaveType().getId(), encashment.getYear())
+                .ifPresent(balance -> {
+                    BigDecimal currentPending = balance.getPendingDays() != null ? balance.getPendingDays() : BigDecimal.ZERO;
+                    BigDecimal newPending = currentPending.subtract(encashment.getDaysRequested());
+                    if (newPending.compareTo(BigDecimal.ZERO) < 0) {
+                        newPending = BigDecimal.ZERO;
+                    }
+                    balance.setPendingDays(newPending);
+                    balanceRepository.save(balance);
+                });
+
         String comment = decision != null ? decision.getComments() : null;
         encashment.setStatus(EncashmentStatus.REJECTED);
         encashment.setApprovedBy(hrAdmin);
         encashment.setActionedAt(OffsetDateTime.now());
         encashment.setComments(comment);
         LeaveEncashmentRequest updated = encashmentRepository.save(encashment);
+
+        if (auditLogService != null) {
+            auditLogService.log(hrAdmin.getId(), hrAdmin.getEmail(), "ENCASHMENT_REJECTED", "LEAVE_ENCASHMENT",
+                    updated.getId().toString(),
+                    "Rejected leave encashment for " + encashment.getUser().getEmail() + (comment != null ? ": " + comment : ""), null);
+        }
 
         log.info("Encashment request {} REJECTED by {} for employee {}",
                 encashmentId, hrAdmin.getEmail(), encashment.getUser().getEmail());

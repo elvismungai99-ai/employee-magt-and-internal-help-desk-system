@@ -18,5 +18,7 @@ public class LeaveTypeDto {
     private String description;
     private Boolean isPaid;
     private Boolean requiresAttachment;
+    private Boolean isEncashable;
+    private String eligibleGender;
     private Boolean isActive;
 }

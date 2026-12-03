@@ -62,6 +62,7 @@ CREATE TABLE public.users (
     job_title VARCHAR(100),
     phone VARCHAR(50),
     status VARCHAR(20) NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'INACTIVE', 'SUSPENDED', 'PENDING_APPROVAL', 'REJECTED')),
+    token_version INT NOT NULL DEFAULT 0,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -129,6 +130,7 @@ CREATE TABLE public.leave_types (
     description TEXT,
     is_paid BOOLEAN NOT NULL DEFAULT TRUE,
     requires_attachment BOOLEAN NOT NULL DEFAULT FALSE,
+    is_encashable BOOLEAN NOT NULL DEFAULT FALSE,
     is_active BOOLEAN NOT NULL DEFAULT TRUE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -158,8 +160,10 @@ CREATE TABLE public.leave_balances (
     used_days NUMERIC(5,2) NOT NULL DEFAULT 0.00,
     pending_days NUMERIC(5,2) NOT NULL DEFAULT 0.00,
     carried_over_days NUMERIC(5,2) NOT NULL DEFAULT 0.00,
+    comp_off_days NUMERIC(5,2) NOT NULL DEFAULT 0.00,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    CONSTRAINT uq_user_leave_year UNIQUE (user_id, leave_type_id, year)
+    CONSTRAINT uq_user_leave_year UNIQUE (user_id, leave_type_id, year),
+    CONSTRAINT chk_balance_integrity CHECK (used_days <= (accrued_days + carried_over_days + comp_off_days))
 );
 
 -- Balance Ledger / Accrual Transactions
@@ -184,6 +188,9 @@ CREATE TABLE public.leave_requests (
     reason TEXT NOT NULL,
     status VARCHAR(30) NOT NULL DEFAULT 'SUBMITTED' CHECK (status IN ('DRAFT', 'SUBMITTED', 'PENDING_APPROVAL', 'APPROVED', 'REJECTED', 'CANCELLED', 'REVOKED')),
     attachment_url TEXT,
+    document_type VARCHAR(100),
+    document_number VARCHAR(100),
+    medical_cert_issue_date DATE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT chk_leave_dates CHECK (end_date >= start_date)
@@ -224,6 +231,7 @@ CREATE TABLE public.ticket_categories (
     code VARCHAR(30) NOT NULL UNIQUE,
     description TEXT,
     default_priority VARCHAR(20) NOT NULL DEFAULT 'MEDIUM' CHECK (default_priority IN ('LOW', 'MEDIUM', 'HIGH', 'URGENT')),
+    default_queue_id UUID,
     is_active BOOLEAN NOT NULL DEFAULT TRUE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -237,6 +245,10 @@ CREATE TABLE public.support_queues (
     is_active BOOLEAN NOT NULL DEFAULT TRUE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+ALTER TABLE public.ticket_categories
+    ADD CONSTRAINT fk_ticket_categories_default_queue
+    FOREIGN KEY (default_queue_id) REFERENCES public.support_queues(id) ON DELETE SET NULL;
 
 -- Queue Membership (Support Agents)
 CREATE TABLE public.queue_members (
@@ -381,7 +393,8 @@ CREATE TABLE IF NOT EXISTS platform.notifications (
     message TEXT,
     status VARCHAR(20) NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'SENT', 'FAILED')),
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    sent_at TIMESTAMPTZ
+    sent_at TIMESTAMPTZ,
+    read_at TIMESTAMPTZ
 );
 
 CREATE INDEX IF NOT EXISTS idx_outbox_pending ON platform.event_outbox(created_at) WHERE status = 'PENDING';
@@ -430,4 +443,16 @@ CREATE TABLE IF NOT EXISTS platform.audit_logs (
     entity_id VARCHAR(100),
     details TEXT,
     ip_address VARCHAR(50)
+);
+
+ALTER TABLE identity.users ADD COLUMN IF NOT EXISTS gender VARCHAR(20);
+ALTER TABLE leave.leave_types ADD COLUMN IF NOT EXISTS eligible_gender VARCHAR(20);
+
+CREATE TABLE IF NOT EXISTS identity.password_reset_tokens (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID NOT NULL REFERENCES identity.users(id) ON DELETE CASCADE,
+    token_hash VARCHAR(255) NOT NULL UNIQUE,
+    expires_at TIMESTAMPTZ NOT NULL,
+    used_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL
 );

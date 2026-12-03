@@ -1,5 +1,6 @@
 package com.leavemgt.identity.dto;
 
+import com.leavemgt.common.validation.StrongPassword;
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
@@ -8,6 +9,7 @@ import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
+import java.util.List;
 import java.util.UUID;
 
 @Data
@@ -29,16 +31,19 @@ public class CreateUserRequest {
     private String email;
 
     @NotBlank(message = "Password is required")
-    @Size(min = 6, message = "Password must be at least 6 characters")
+    @StrongPassword
     private String password;
 
     private String employeeCode;
     private UUID departmentId;
     private String jobTitle;
     private String phone;
+    private String gender;
 
     @NotBlank(message = "Role name is required (e.g. LINE_MANAGER, HR_ADMIN, SUPPORT_AGENT, EMPLOYEE)")
     private String roleName;
 
     private UUID managerId; // Optional manager assignment in reporting_hierarchy
+
+    private List<UUID> queueIds; // Optional support queue assignments when creating a SUPPORT_AGENT
 }

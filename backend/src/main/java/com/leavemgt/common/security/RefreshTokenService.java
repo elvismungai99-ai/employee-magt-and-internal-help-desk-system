@@ -27,6 +27,9 @@ public class RefreshTokenService {
     @Value("${jwt.refresh-token-expiration-ms:604800000}") // Default 7 days
     private long refreshTokenExpirationMs;
 
+    @Value("${jwt.refresh-grace-period-seconds:15}") // Multi-tab concurrent refresh grace window
+    private long refreshGracePeriodSeconds = 15;
+
     public RefreshTokenService(RefreshTokenRepository refreshTokenRepository) {
         this.refreshTokenRepository = refreshTokenRepository;
     }
@@ -67,7 +70,16 @@ public class RefreshTokenService {
         if (anyTokenOpt.isPresent()) {
             RefreshToken token = anyTokenOpt.get();
             if (token.getRevokedAt() != null) {
-                // Token reuse detection: presenting an already-rotated/revoked token indicates potential theft;
+                // Allow a brief grace period when a recently rotated token is presented concurrently by another browser tab
+                boolean withinGraceWindow = token.getReplacedByTokenHash() != null
+                        && !token.isExpired()
+                        && refreshGracePeriodSeconds > 0
+                        && OffsetDateTime.now().isBefore(token.getRevokedAt().plusSeconds(refreshGracePeriodSeconds));
+                if (withinGraceWindow) {
+                    return Optional.of(token);
+                }
+
+                // Token reuse detection: presenting an already-rotated/revoked token outside grace window indicates theft;
                 // revoke all active sessions for this user immediately.
                 if (token.getUser() != null && token.getUser().getId() != null) {
                     log.warn("SECURITY ALERT: Revoked refresh token reused for user {}. Revoking all active sessions.", token.getUser().getId());
@@ -84,12 +96,17 @@ public class RefreshTokenService {
 
     @Transactional
     public TokenPair rotateRefreshToken(RefreshToken existingToken) {
-        // 1. Revoke existing token
-        existingToken.setRevokedAt(OffsetDateTime.now());
-        refreshTokenRepository.save(existingToken);
+        // Create new fresh token for the user
+        TokenPair nextPair = createRefreshToken(existingToken.getUser());
 
-        // 2. Create new fresh token for the user
-        return createRefreshToken(existingToken.getUser());
+        // Only mark revocation metadata on first rotation (keep original revokedAt for grace window checks)
+        if (existingToken.getRevokedAt() == null) {
+            existingToken.setRevokedAt(OffsetDateTime.now());
+            existingToken.setReplacedByTokenHash(nextPair.getEntity().getTokenHash());
+            refreshTokenRepository.save(existingToken);
+        }
+
+        return nextPair;
     }
 
     @Transactional

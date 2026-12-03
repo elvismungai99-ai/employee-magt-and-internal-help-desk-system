@@ -2,6 +2,7 @@ import { apiClient } from './client';
 import {
   ApiResponse,
   LeaveBalance,
+  LeavePolicy,
   LeaveRequest,
   LeaveType,
   SubmitLeaveRequestDto,
@@ -79,6 +80,28 @@ export const leaveApi = {
       headers: { 'Content-Type': 'multipart/form-data' },
     });
     return res.data.data.attachmentUrl;
+  },
+
+  downloadAttachment: async (attachmentUrl: string): Promise<void> => {
+    const response = await apiClient.get(attachmentUrl, { responseType: 'blob' });
+    const disposition = response.headers?.['content-disposition'] as string | undefined;
+    let fileName = attachmentUrl.split('/').pop() || 'leave-document';
+    if (disposition) {
+      const match = disposition.match(/filename="?([^";]+)"?/i);
+      if (match?.[1]) {
+        fileName = match[1];
+      }
+    }
+    const blobUrl = window.URL.createObjectURL(
+      new Blob([response.data], { type: String(response.headers?.['content-type'] || 'application/octet-stream') })
+    );
+    const link = document.createElement('a');
+    link.href = blobUrl;
+    link.setAttribute('download', fileName);
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.URL.revokeObjectURL(blobUrl);
   },
 
   // 3. Department Overlap Check
@@ -194,5 +217,53 @@ export const leaveApi = {
     link.click();
     link.parentNode?.removeChild(link);
     window.URL.revokeObjectURL(url);
+  },
+
+  createLeaveType: async (payload: {
+    name: string;
+    code: string;
+    description?: string;
+    isPaid: boolean;
+    requiresAttachment: boolean;
+    isEncashable: boolean;
+    eligibleGender?: string;
+  }): Promise<LeaveType> => {
+    const res = await apiClient.post<ApiResponse<LeaveType>>('/api/leave/types', payload);
+    return res.data.data;
+  },
+
+  deactivateLeaveType: async (id: string): Promise<LeaveType> => {
+    const res = await apiClient.patch<ApiResponse<LeaveType>>(`/api/leave/types/${id}/deactivate`);
+    return res.data.data;
+  },
+
+  getPolicies: async (): Promise<LeavePolicy[]> => {
+    const res = await apiClient.get<ApiResponse<LeavePolicy[]>>('/api/leave/policies');
+    return Array.isArray(res.data?.data) ? res.data.data : [];
+  },
+
+  createOrUpdatePolicy: async (payload: {
+    leaveTypeId: string;
+    policyName: string;
+    annualAllowance: number;
+    monthlyAccrualRate: number;
+    maxCarryoverDays: number;
+    carryoverExpiryMonths: number;
+    effectiveYear: number;
+  }): Promise<LeavePolicy> => {
+    const res = await apiClient.post<ApiResponse<LeavePolicy>>('/api/leave/policies', payload);
+    return res.data.data;
+  },
+
+  adjustBalance: async (
+    balanceId: string,
+    payload: {
+      transactionType: 'MANUAL_ADJUSTMENT' | 'DEDUCTION' | 'REVERSAL' | 'CARRYOVER_RESET';
+      amountDays: number;
+      description: string;
+    }
+  ): Promise<LeaveBalance> => {
+    const res = await apiClient.post<ApiResponse<LeaveBalance>>(`/api/leave/balances/${balanceId}/adjust`, payload);
+    return res.data.data;
   },
 };

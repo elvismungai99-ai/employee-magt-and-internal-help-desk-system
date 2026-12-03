@@ -19,6 +19,8 @@ public class TicketCategoryResponse {
     private String code;
     private String description;
     private TicketPriority defaultPriority;
+    private UUID defaultQueueId;
+    private String defaultQueueName;
     private Boolean isActive;
     private OffsetDateTime createdAt;
 }

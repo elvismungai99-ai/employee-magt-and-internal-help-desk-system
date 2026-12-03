@@ -1,516 +1,563 @@
-import React from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
+import {
+  CalendarDays,
+  CheckCircle2,
+  ClipboardCheck,
+  Headphones,
+  LifeBuoy,
+  RefreshCw,
+  ShieldAlert,
+  Ticket as TicketIcon,
+  Users,
+} from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { leaveApi } from '../api/leaveApi';
+import { helpdeskApi } from '../api/helpdeskApi';
+import { adminApi } from '../api/adminApi';
+import {
+  CompOffRequest,
+  LeaveBalance,
+  LeaveEncashmentRequest,
+  LeaveRequest,
+  Ticket,
+  UserProfile,
+} from '../types';
+import { StatusBadge } from '../components/StatusBadge';
+import { Alert } from '../components/Alert';
+import { formatDate, formatDateRange, formatDays } from '../utils/dateFormat';
 
 export const DashboardPage: React.FC = () => {
-  const { hasRole, hasAnyRole } = useAuth();
+  const { user, roles, hasRole, hasAnyRole } = useAuth();
+  const currentYear = new Date().getFullYear();
+
+  const [balances, setBalances] = useState<LeaveBalance[]>([]);
+  const [myRequests, setMyRequests] = useState<LeaveRequest[]>([]);
+  const [myTickets, setMyTickets] = useState<Ticket[]>([]);
+  const [pendingApprovals, setPendingApprovals] = useState<LeaveRequest[]>([]);
+  const [queueTickets, setQueueTickets] = useState<Ticket[]>([]);
+  const [pendingRegistrations, setPendingRegistrations] = useState<UserProfile[]>([]);
+  const [pendingCompOffs, setPendingCompOffs] = useState<CompOffRequest[]>([]);
+  const [pendingEncashments, setPendingEncashments] = useState<LeaveEncashmentRequest[]>([]);
+  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const isManagerOrHr = hasAnyRole(['LINE_MANAGER', 'HR_ADMIN']);
+  const isAgentOrHr = hasAnyRole(['SUPPORT_AGENT', 'HR_ADMIN']);
+  const isHrAdmin = hasRole('HR_ADMIN');
+
+  const loadDashboard = async () => {
+    setIsLoading(true);
+    setLoadError(null);
+    try {
+      const [balRes, reqRes, ticketRes, approvalsRes, queueRes, regRes, compRes, encashRes] =
+        await Promise.all([
+          leaveApi.getMyBalances(currentYear).catch(() => []),
+          leaveApi.getMyRequests().catch(() => []),
+          helpdeskApi.getMyTickets().catch(() => []),
+          isManagerOrHr ? leaveApi.getPendingApprovals().catch(() => []) : Promise.resolve([]),
+          isAgentOrHr ? helpdeskApi.getQueueTickets().catch(() => []) : Promise.resolve([]),
+          isHrAdmin ? adminApi.getPendingApprovals().catch(() => []) : Promise.resolve([]),
+          isHrAdmin ? leaveApi.getPendingCompOffRequests().catch(() => []) : Promise.resolve([]),
+          isHrAdmin ? leaveApi.getPendingEncashmentRequests().catch(() => []) : Promise.resolve([]),
+        ]);
+
+      setBalances(Array.isArray(balRes) ? balRes : []);
+      setMyRequests(Array.isArray(reqRes) ? reqRes : []);
+      setMyTickets(Array.isArray(ticketRes) ? ticketRes : []);
+      setPendingApprovals(Array.isArray(approvalsRes) ? approvalsRes : []);
+      setQueueTickets(Array.isArray(queueRes) ? queueRes : []);
+      setPendingRegistrations(Array.isArray(regRes) ? regRes : []);
+      setPendingCompOffs(Array.isArray(compRes) ? compRes : []);
+      setPendingEncashments(Array.isArray(encashRes) ? encashRes : []);
+    } catch (err: any) {
+      setLoadError(err?.response?.data?.message || 'Unable to load your workspace data.');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadDashboard();
+  }, [user?.id, roles.join(',')]);
+
+  const annualBalance = useMemo(() => {
+    return (
+      balances.find((b) => b.leaveTypeCode?.toUpperCase() === 'ANNUAL') ||
+      balances.find((b) => b.leaveTypeName?.toLowerCase().includes('annual')) ||
+      balances[0] ||
+      null
+    );
+  }, [balances]);
+
+  const pendingMyLeaves = useMemo(
+    () => myRequests.filter((r) => r.status === 'PENDING' || r.status === 'SUBMITTED'),
+    [myRequests]
+  );
+
+  const upcomingApprovedLeave = useMemo(() => {
+    const todayStr = new Date().toISOString().slice(0, 10);
+    return myRequests.find((r) => r.status === 'APPROVED' && r.endDate >= todayStr) || null;
+  }, [myRequests]);
+
+  const openMyTickets = useMemo(
+    () => myTickets.filter((t) => t.status !== 'RESOLVED' && t.status !== 'CLOSED'),
+    [myTickets]
+  );
+
+  const ticketsNeedingMyAction = useMemo(
+    () => myTickets.filter((t) => t.status === 'PENDING_USER' || t.status === 'RESOLVED'),
+    [myTickets]
+  );
+
+  const activeQueueTickets = useMemo(
+    () => queueTickets.filter((t) => t.status !== 'RESOLVED' && t.status !== 'CLOSED'),
+    [queueTickets]
+  );
+
+  const roleSummary = useMemo(() => {
+    if (hasRole('HR_ADMIN')) return 'HR Administrator';
+    if (hasRole('LINE_MANAGER')) return 'Line Manager';
+    if (hasRole('SUPPORT_AGENT')) return 'Support Agent';
+    return 'Employee';
+  }, [roles]);
+
+  interface TodoItem {
+    id: string;
+    title: string;
+    detail: string;
+    link: string;
+    cta: string;
+    tone: 'amber' | 'teal' | 'rose';
+  }
+
+  const roleTodos = useMemo<TodoItem[]>(() => {
+    const items: TodoItem[] = [];
+
+    if (isManagerOrHr && pendingApprovals.length > 0) {
+      items.push({
+        id: 'mgr-approvals',
+        title: `${pendingApprovals.length} leave request${pendingApprovals.length === 1 ? '' : 's'} awaiting your review`,
+        detail: `${pendingApprovals[0]?.employeeName || 'Team member'} requested ${formatDays(pendingApprovals[0]?.totalDays)} (${formatDateRange(pendingApprovals[0]?.startDate, pendingApprovals[0]?.endDate)}).`,
+        link: '/approvals',
+        cta: 'Review approvals',
+        tone: 'amber',
+      });
+    }
+
+    if (isAgentOrHr && activeQueueTickets.length > 0) {
+      const unassignedCount = activeQueueTickets.filter((t) => !t.assignedAgentId && !t.assigneeId).length;
+      items.push({
+        id: 'agent-queue',
+        title: `${activeQueueTickets.length} active ticket${activeQueueTickets.length === 1 ? '' : 's'} in your queues`,
+        detail: unassignedCount > 0 ? `${unassignedCount} unassigned awaiting triage.` : 'Monitor active SLA deadlines and replies.',
+        link: '/agent-queue',
+        cta: 'Open agent queue',
+        tone: unassignedCount > 0 ? 'rose' : 'teal',
+      });
+    }
+
+    if (isHrAdmin) {
+      const hrQueueCount = pendingRegistrations.length + pendingCompOffs.length + pendingEncashments.length;
+      if (hrQueueCount > 0) {
+        items.push({
+          id: 'hr-admin-tasks',
+          title: `${hrQueueCount} HR administration item${hrQueueCount === 1 ? '' : 's'} pending`,
+          detail: `${pendingRegistrations.length} registrations, ${pendingCompOffs.length} comp-off claims, ${pendingEncashments.length} encashments.`,
+          link: '/admin',
+          cta: 'Open admin console',
+          tone: 'amber',
+        });
+      }
+    }
+
+    if (ticketsNeedingMyAction.length > 0) {
+      const first = ticketsNeedingMyAction[0];
+      items.push({
+        id: 'my-ticket-action',
+        title: `${ticketsNeedingMyAction.length} support ticket${ticketsNeedingMyAction.length === 1 ? '' : 's'} need your attention`,
+        detail:
+          first.status === 'PENDING_USER'
+            ? `${first.ticketNumber} is waiting for your reply.`
+            : `${first.ticketNumber} was resolved — confirm closure or rate support.`,
+        link: '/helpdesk',
+        cta: 'View my tickets',
+        tone: 'teal',
+      });
+    }
+
+    if (pendingMyLeaves.length > 0) {
+      const latestPending = pendingMyLeaves[0];
+      items.push({
+        id: 'my-pending-leave',
+        title: `${pendingMyLeaves.length} leave application${pendingMyLeaves.length === 1 ? '' : 's'} pending approval`,
+        detail: `${latestPending.leaveTypeName || 'Leave'} (${formatDateRange(latestPending.startDate, latestPending.endDate)})`,
+        link: '/leave',
+        cta: 'View leave portal',
+        tone: 'teal',
+      });
+    }
+
+    return items;
+  }, [
+    isManagerOrHr,
+    isAgentOrHr,
+    isHrAdmin,
+    pendingApprovals,
+    activeQueueTickets,
+    pendingRegistrations,
+    pendingCompOffs,
+    pendingEncashments,
+    ticketsNeedingMyAction,
+    pendingMyLeaves,
+  ]);
 
   return (
-    <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12 space-y-12 sm:space-y-16 selection:bg-teal-200 selection:text-teal-900">
-      
-      {/* Hero Section: System Landing & Overview */}
-      <section className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
-        <div className="lg:col-span-7 space-y-5">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#e3f4f1] text-[#0e4a5c] text-xs font-bold tracking-wider uppercase">
-            <span className="w-1.5 h-1.5 rounded-full bg-[#0e4a5c]" />
-            One Employee Workspace
+    <div className="max-w-7xl mx-auto space-y-6 pb-10">
+      {/* Header Summary Bar */}
+      <section className="bg-white dark:bg-[#11222b] rounded-2xl border border-teal-100 dark:border-[#1e3845] p-5 sm:p-6 shadow-2xs">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2 mb-1">
+              <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold bg-[#e3f4f1] text-[#0e4a5c] border border-teal-200/80">
+                {roleSummary}
+              </span>
+              {user?.department?.name && (
+                <span className="text-xs font-medium text-slate-500">
+                  {user.department.name}
+                </span>
+              )}
+            </div>
+            <h1 className="text-2xl sm:text-3xl font-bold text-[#0d2836] dark:text-slate-100 tracking-tight truncate">
+              Welcome back, {user?.firstName || user?.fullName || 'Colleague'}
+            </h1>
+            <p className="text-sm text-slate-600 dark:text-slate-300 mt-1">
+              Your live balances, pending requests, open support tickets, and role actions for {currentYear}.
+            </p>
           </div>
 
-          <h1 className="font-serif text-3xl sm:text-4xl lg:text-5xl font-bold text-[#0d2836] leading-[1.18] tracking-tight">
-            Manage leave and get workplace support in one place.
-          </h1>
-
-          <p className="text-slate-600 text-sm sm:text-base leading-relaxed max-w-xl">
-            A unified operations workspace where employee time-off planning, team visibility, and internal help desk support feel simple, clear, and connected.
-          </p>
-
-          <div className="flex flex-wrap items-center gap-3 pt-2">
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={loadDashboard}
+              disabled={isLoading}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 border border-teal-200 bg-white hover:bg-[#f0f9f8] text-slate-800 rounded-xl text-xs font-bold transition shadow-2xs disabled:opacity-60 cursor-pointer"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 text-[#0e4a5c] ${isLoading ? 'animate-spin' : ''}`} />
+              <span>{isLoading ? 'Refreshing...' : 'Refresh'}</span>
+            </button>
             <Link
               to="/leave"
-              className="px-5 py-2.5 bg-[#0e4a5c] hover:bg-[#083543] text-white text-sm font-semibold rounded-xl shadow-xs transition inline-flex items-center gap-2 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#0e4a5c] hover:bg-[#083543] text-white rounded-xl text-xs font-bold shadow-xs transition"
             >
-              Request leave &rarr;
+              <CalendarDays className="h-3.5 w-3.5" />
+              <span>Request Leave</span>
             </Link>
             <Link
               to="/helpdesk"
-              className="px-5 py-2.5 bg-white border border-teal-200 text-[#0e4a5c] hover:bg-[#f0f9f8] text-sm font-semibold rounded-xl shadow-xs transition inline-flex items-center gap-2 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-4 py-2 bg-white border border-teal-200 text-[#0e4a5c] hover:bg-[#f0f9f8] rounded-xl text-xs font-bold shadow-2xs transition"
             >
-              Get help &rarr;
+              <LifeBuoy className="h-3.5 w-3.5" />
+              <span>Open Ticket</span>
             </Link>
           </div>
         </div>
+      </section>
 
-        {/* Illustrative Sample Showcase Card (No Personal User Data Exposed) */}
-        <div className="lg:col-span-5">
-          <div className="bg-white rounded-2xl border border-teal-100 p-6 shadow-sm space-y-4 relative overflow-hidden">
-            <div className="flex items-center justify-between pb-3 border-b border-teal-50">
+      {loadError && (
+        <Alert type="error" message={loadError} onClose={() => setLoadError(null)} />
+      )}
+
+      {/* Live Metrics Row */}
+      <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="bg-white dark:bg-[#11222b] rounded-2xl border border-teal-100 dark:border-[#1e3845] p-5 shadow-2xs flex flex-col justify-between">
+          <div>
+            <span className="text-xs font-bold uppercase tracking-wider text-slate-500 block">
+              {annualBalance?.leaveTypeName || 'Annual Leave'} ({currentYear})
+            </span>
+            <div className="text-3xl font-extrabold text-[#0e4a5c] mt-2">
+              {isLoading ? '...' : formatDays(annualBalance?.availableDays ?? 0)}
+            </div>
+            <p className="text-xs text-slate-500 mt-1">
+              {annualBalance
+                ? `Used: ${formatDays(annualBalance.usedDays)} · Pending: ${formatDays(annualBalance.pendingDays)}`
+                : 'No annual balance record yet'}
+            </p>
+          </div>
+          <Link to="/leave" className="mt-3 text-xs font-bold text-[#0e4a5c] hover:underline inline-block">
+            Open Leave Portal →
+          </Link>
+        </div>
+
+        <div className="bg-white dark:bg-[#11222b] rounded-2xl border border-teal-100 dark:border-[#1e3845] p-5 shadow-2xs flex flex-col justify-between">
+          <div>
+            <span className="text-xs font-bold uppercase tracking-wider text-slate-500 block">
+              My Leave Requests
+            </span>
+            <div className="text-3xl font-extrabold text-[#0d2836] dark:text-slate-100 mt-2">
+              {isLoading ? '...' : pendingMyLeaves.length}
+              <span className="text-sm font-semibold text-slate-500 ml-1.5">pending</span>
+            </div>
+            <p className="text-xs text-slate-500 mt-1 truncate">
+              {upcomingApprovedLeave
+                ? `Next approved: ${formatDateRange(upcomingApprovedLeave.startDate, upcomingApprovedLeave.endDate)}`
+                : `${myRequests.length} total request${myRequests.length === 1 ? '' : 's'} submitted`}
+            </p>
+          </div>
+          <Link to="/leave" className="mt-3 text-xs font-bold text-[#0e4a5c] hover:underline inline-block">
+            Track My Requests →
+          </Link>
+        </div>
+
+        <div className="bg-white dark:bg-[#11222b] rounded-2xl border border-teal-100 dark:border-[#1e3845] p-5 shadow-2xs flex flex-col justify-between">
+          <div>
+            <span className="text-xs font-bold uppercase tracking-wider text-slate-500 block">
+              My Support Tickets
+            </span>
+            <div className="text-3xl font-extrabold text-[#0d2836] dark:text-slate-100 mt-2">
+              {isLoading ? '...' : openMyTickets.length}
+              <span className="text-sm font-semibold text-slate-500 ml-1.5">open</span>
+            </div>
+            <p className="text-xs text-slate-500 mt-1 truncate">
+              {myTickets[0]
+                ? `Latest: ${myTickets[0].ticketNumber} (${myTickets[0].status.replace(/_/g, ' ')})`
+                : 'No support tickets raised yet'}
+            </p>
+          </div>
+          <Link to="/helpdesk" className="mt-3 text-xs font-bold text-[#0e4a5c] hover:underline inline-block">
+            Go to Help Desk →
+          </Link>
+        </div>
+
+        <div className="bg-white dark:bg-[#11222b] rounded-2xl border border-teal-100 dark:border-[#1e3845] p-5 shadow-2xs flex flex-col justify-between">
+          {isManagerOrHr ? (
+            <>
               <div>
-                <span className="text-[10px] font-bold tracking-wider uppercase text-slate-400 block">
-                  Your Workspace
+                <span className="text-xs font-bold uppercase tracking-wider text-slate-500 block">
+                  Team Approvals Due
                 </span>
-                <h3 className="font-serif text-lg font-bold text-[#0d2836]">
-                  Today at a glance
-                </h3>
-              </div>
-              <span className="text-[10px] font-mono font-bold text-[#0e4a5c] bg-[#eef7f6] px-2 py-0.5 rounded">
-                LIVE HUB
-              </span>
-            </div>
-
-            {/* Sub-cards: Illustrative Workflow Samples */}
-            <div className="grid grid-cols-2 gap-3">
-              {/* Leave Balance Sample Card */}
-              <div className="bg-[#eef7f6] p-4 rounded-xl border border-teal-100/60 block">
-                <span className="text-[11px] text-slate-500 font-medium block">
-                  Leave balance
-                </span>
-                <div className="text-2xl font-bold text-[#0e4a5c] mt-1">
-                  12.5 days
+                <div className="text-3xl font-extrabold text-amber-700 mt-2">
+                  {isLoading ? '...' : pendingApprovals.length}
                 </div>
-                <span className="text-[10px] text-slate-500 mt-0.5 block">
-                  Available this year
-                </span>
-                <Link
-                  to="/leave"
-                  className="mt-2 text-[10px] font-semibold text-[#0e4a5c] hover:underline inline-flex items-center gap-1"
-                >
-                  Open leave portal &rarr;
-                </Link>
-              </div>
-
-              {/* Next Leave Request Sample Card */}
-              <div className="bg-[#f7fbfa] p-4 rounded-xl border border-teal-100/60 flex flex-col justify-between block">
-                <div>
-                  <span className="text-[11px] text-slate-500 font-medium block">
-                    Next leave request
-                  </span>
-                  <div className="mt-1.5 space-y-1">
-                    <span className="inline-block px-2 py-0.5 rounded text-[10px] font-semibold bg-amber-50 text-amber-800 border border-amber-200">
-                      Awaiting approval
-                    </span>
-                    <div className="text-[11px] font-medium text-slate-700 truncate">
-                      Annual Leave
-                    </div>
-                  </div>
-                </div>
-                <Link
-                  to="/leave"
-                  className="text-[10px] font-semibold text-[#0e4a5c] mt-2 block hover:underline"
-                >
-                  Track requests &rarr;
-                </Link>
-              </div>
-            </div>
-
-            {/* Help Ticket Preview Sample Row */}
-            <div className="bg-[#f7fbfa] p-4 rounded-xl border border-teal-100/60 flex items-center justify-between gap-3 block">
-              <div className="space-y-1 flex-1 min-w-0">
-                <div className="flex items-center gap-2">
-                  <span className="text-xs font-bold text-slate-800">
-                    Help ticket &bull; #1042
-                  </span>
-                  <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-[#e3f4f1] text-[#0e4a5c] border border-teal-200">
-                    In progress
-                  </span>
-                </div>
-                <p className="text-[11px] text-slate-600 truncate">
-                  IT equipment setup &amp; workspace configuration
+                <p className="text-xs text-slate-500 mt-1">
+                  {pendingApprovals.length > 0
+                    ? 'Leave requests awaiting your decision'
+                    : 'All direct report requests reviewed'}
                 </p>
               </div>
-
-              <Link
-                to="/helpdesk"
-                className="text-[10px] font-semibold text-[#0e4a5c] hover:underline whitespace-nowrap ml-2"
-              >
-                Open &rarr;
+              <Link to="/approvals" className="mt-3 text-xs font-bold text-[#0e4a5c] hover:underline inline-block">
+                Review Approvals →
               </Link>
-            </div>
-
-            {/* System Info Notice */}
-            <div className="pt-2 flex items-center justify-between text-[11px] text-slate-500 border-t border-teal-50">
-              <span>Interactive Platform Preview</span>
-              <span className="text-teal-700 font-medium">Step-by-step navigation</span>
-            </div>
-          </div>
+            </>
+          ) : isAgentOrHr ? (
+            <>
+              <div>
+                <span className="text-xs font-bold uppercase tracking-wider text-slate-500 block">
+                  Assigned Queue Load
+                </span>
+                <div className="text-3xl font-extrabold text-[#0e4a5c] mt-2">
+                  {isLoading ? '...' : activeQueueTickets.length}
+                </div>
+                <p className="text-xs text-slate-500 mt-1">
+                  Active tickets across your queues
+                </p>
+              </div>
+              <Link to="/agent-queue" className="mt-3 text-xs font-bold text-[#0e4a5c] hover:underline inline-block">
+                Open Agent Queue →
+              </Link>
+            </>
+          ) : (
+            <>
+              <div>
+                <span className="text-xs font-bold uppercase tracking-wider text-slate-500 block">
+                  Leave Types Tracked
+                </span>
+                <div className="text-3xl font-extrabold text-[#0d2836] dark:text-slate-100 mt-2">
+                  {isLoading ? '...' : balances.length}
+                </div>
+                <p className="text-xs text-slate-500 mt-1">
+                  Active statutory categories for {currentYear}
+                </p>
+              </div>
+              <Link to="/leave" className="mt-3 text-xs font-bold text-[#0e4a5c] hover:underline inline-block">
+                View All Balances →
+              </Link>
+            </>
+          )}
         </div>
       </section>
 
-      {/* Section 2: System Capabilities & Module Steps */}
-      <section className="space-y-6">
-        <div className="space-y-1">
-          <span className="text-xs font-bold tracking-wider uppercase text-slate-400 block">
-            Everything in Context
+      {/* Role To-Dos Section */}
+      <section className="bg-white dark:bg-[#11222b] rounded-2xl border border-teal-100 dark:border-[#1e3845] p-5 sm:p-6 shadow-2xs space-y-4">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <ClipboardCheck className="h-5 w-5 text-[#0e4a5c]" />
+            <h2 className="text-base font-bold text-[#0d2836] dark:text-slate-100">
+              Action Items for Your Role
+            </h2>
+          </div>
+          <span className="text-xs font-semibold text-slate-500">
+            {roleTodos.length} {roleTodos.length === 1 ? 'item' : 'items'}
           </span>
-          <h2 className="font-serif text-2xl sm:text-3xl font-bold text-[#0d2836]">
-            Less admin chasing. More confident workdays.
-          </h2>
-          <p className="text-xs sm:text-sm text-slate-600 max-w-xl">
-            Each section of the system has dedicated tools designed to handle organization requests with complete transparency.
-          </p>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-          {/* Step 1: Leave Requests */}
-          <Link 
-            to="/leave"
-            className="bg-white rounded-2xl border border-teal-100 p-6 shadow-xs hover:border-teal-300 hover:shadow-sm transition space-y-3 group block"
-          >
-            <span className="font-mono text-[11px] font-bold text-[#0e4a5c] bg-[#e3f4f1] px-2.5 py-1 rounded-md tracking-wider inline-block">
-              PORTAL 01
-            </span>
-            <h3 className="font-bold text-base text-[#0d2836]">
-              Leave requests, made clear
-            </h3>
-            <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
-              See your quota balance, choose dates with automatic working day exclusion, and understand exactly where each application stands in the approval chain.
-            </p>
-            <span className="text-xs font-semibold text-[#0e4a5c] inline-flex items-center gap-1 group-hover:underline pt-1">
-              Explore leave portal &rarr;
-            </span>
-          </Link>
+        {isLoading ? (
+          <p className="text-xs text-slate-500">Loading your current action items...</p>
+        ) : roleTodos.length === 0 ? (
+          <div className="rounded-xl border border-teal-100 bg-[#f8fbfb] p-4 flex items-center gap-3 text-xs text-slate-600">
+            <CheckCircle2 className="h-5 w-5 text-emerald-600 shrink-0" />
+            <span>You are all caught up. No pending approvals, overdue replies, or urgent tasks right now.</span>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {roleTodos.map((item) => (
+              <div
+                key={item.id}
+                className={`rounded-xl border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                  item.tone === 'rose'
+                    ? 'bg-rose-50/70 border-rose-200'
+                    : item.tone === 'amber'
+                    ? 'bg-amber-50/70 border-amber-200'
+                    : 'bg-[#f8fbfb] border-teal-100'
+                }`}
+              >
+                <div className="min-w-0 space-y-1">
+                  <div className="font-bold text-xs text-[#0d2836]">{item.title}</div>
+                  <p className="text-xs text-slate-600">{item.detail}</p>
+                </div>
+                <Link
+                  to={item.link}
+                  className="px-3 py-1.5 rounded-lg bg-[#0e4a5c] hover:bg-[#083543] text-white text-xs font-bold shrink-0 text-center transition"
+                >
+                  {item.cta}
+                </Link>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
 
-          {/* Step 2: Approvals and Team Calendars */}
-          <Link 
-            to={hasAnyRole(['LINE_MANAGER', 'HR_ADMIN']) ? '/approvals' : '/leave'}
-            className="bg-white rounded-2xl border border-teal-100 p-6 shadow-xs hover:border-teal-300 hover:shadow-sm transition space-y-3 group block"
-          >
-            <span className="font-mono text-[11px] font-bold text-[#0e4a5c] bg-[#e3f4f1] px-2.5 py-1 rounded-md tracking-wider inline-block">
-              PORTAL 02
-            </span>
-            <h3 className="font-bold text-base text-[#0d2836]">
-              Approvals and team calendars
-            </h3>
-            <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
-              Give managers full team visibility to review applications quickly, avoid coverage gaps, and coordinate department availability smoothly.
-            </p>
-            <span className="text-xs font-semibold text-[#0e4a5c] inline-flex items-center gap-1 group-hover:underline pt-1">
-              {hasAnyRole(['LINE_MANAGER', 'HR_ADMIN']) ? 'View manager approvals →' : 'View my leave schedule →'}
-            </span>
-          </Link>
+      {/* Recent Activity: Live Leave Requests & Tickets */}
+      <section className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        {/* Recent Leave Requests */}
+        <div className="bg-white dark:bg-[#11222b] rounded-2xl border border-teal-100 dark:border-[#1e3845] overflow-hidden shadow-2xs">
+          <div className="px-5 py-4 border-b border-teal-50 flex items-center justify-between gap-2 bg-[#fafcfb]">
+            <div className="flex items-center gap-2">
+              <CalendarDays className="h-4 w-4 text-[#0e4a5c]" />
+              <h2 className="text-sm font-bold text-[#0d2836]">Recent Leave Requests</h2>
+            </div>
+            <Link to="/leave" className="text-xs font-bold text-[#0e4a5c] hover:underline">
+              View all →
+            </Link>
+          </div>
+          {myRequests.length === 0 ? (
+            <div className="p-6 text-center text-xs text-slate-500">
+              No leave applications submitted yet.
+            </div>
+          ) : (
+            <div className="divide-y divide-teal-50">
+              {myRequests.slice(0, 4).map((req) => (
+                <div key={req.id} className="p-4 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="min-w-0">
+                    <div className="font-bold text-[#0d2836] truncate">
+                      {req.leaveTypeName || req.leaveTypeCode || 'Leave'} · {formatDays(req.totalDays)}
+                    </div>
+                    <div className="text-slate-500 mt-0.5">
+                      {formatDateRange(req.startDate, req.endDate)}
+                    </div>
+                  </div>
+                  <StatusBadge status={req.status} />
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
 
-          {/* Step 3: Help Desk */}
-          <Link 
-            to="/helpdesk"
-            className="bg-white rounded-2xl border border-teal-100 p-6 shadow-xs hover:border-teal-300 hover:shadow-sm transition space-y-3 group block"
-          >
-            <span className="font-mono text-[11px] font-bold text-[#0e4a5c] bg-[#e3f4f1] px-2.5 py-1 rounded-md tracking-wider inline-block">
-              PORTAL 03
-            </span>
-            <h3 className="font-bold text-base text-[#0d2836]">
-              Submit and track help tickets
-            </h3>
-            <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
-              Send technical, hardware, facility, or HR inquiries directly to dedicated support queues and monitor response progress with clear SLA tracking.
-            </p>
-            <span className="text-xs font-semibold text-[#0e4a5c] inline-flex items-center gap-1 group-hover:underline pt-1">
-              Open internal help desk &rarr;
-            </span>
-          </Link>
-
-          {/* Step 4: Policy and Administration */}
-          <Link 
-            to={hasRole('HR_ADMIN') ? '/admin' : (hasRole('SUPPORT_AGENT') ? '/agent-queue' : '/leave')}
-            className="bg-white rounded-2xl border border-teal-100 p-6 shadow-xs hover:border-teal-300 hover:shadow-sm transition space-y-3 group block"
-          >
-            <span className="font-mono text-[11px] font-bold text-[#0e4a5c] bg-[#e3f4f1] px-2.5 py-1 rounded-md tracking-wider inline-block">
-              PORTAL 04
-            </span>
-            <h3 className="font-bold text-base text-[#0d2836]">
-              Policy and administration
-            </h3>
-            <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
-              Access company policies, approval workflows, administrative controls, and compliance standards in one unified home.
-            </p>
-            <span className="text-xs font-semibold text-[#0e4a5c] inline-flex items-center gap-1 group-hover:underline pt-1">
-              {hasRole('HR_ADMIN') ? 'Access admin center &rarr;' : 'Explore guidelines &rarr;'}
-            </span>
-          </Link>
+        {/* Recent Support Tickets */}
+        <div className="bg-white dark:bg-[#11222b] rounded-2xl border border-teal-100 dark:border-[#1e3845] overflow-hidden shadow-2xs">
+          <div className="px-5 py-4 border-b border-teal-50 flex items-center justify-between gap-2 bg-[#fafcfb]">
+            <div className="flex items-center gap-2">
+              <TicketIcon className="h-4 w-4 text-[#0e4a5c]" />
+              <h2 className="text-sm font-bold text-[#0d2836]">Recent Support Tickets</h2>
+            </div>
+            <Link to="/helpdesk" className="text-xs font-bold text-[#0e4a5c] hover:underline">
+              View all →
+            </Link>
+          </div>
+          {myTickets.length === 0 ? (
+            <div className="p-6 text-center text-xs text-slate-500">
+              No support tickets opened yet.
+            </div>
+          ) : (
+            <div className="divide-y divide-teal-50">
+              {myTickets.slice(0, 4).map((t) => (
+                <div key={t.id} className="p-4 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-mono font-bold text-[#0e4a5c]">{t.ticketNumber}</span>
+                      <span className="font-bold text-[#0d2836] truncate">{t.title}</span>
+                    </div>
+                    <div className="text-slate-500 mt-0.5">
+                      Created {formatDate(t.createdAt)} · {t.queueName || t.categoryName || 'Support'}
+                    </div>
+                  </div>
+                  <StatusBadge status={t.status} />
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </section>
 
-      {/* Section 3: How it Works (3 Clear Operational Steps) */}
-      <section className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-        <div className="lg:col-span-5 space-y-2">
-          <span className="text-xs font-bold tracking-wider uppercase text-slate-400 block">
-            How it Works
-          </span>
-          <h2 className="font-serif text-2xl sm:text-3xl font-bold text-[#0d2836]">
-            A calmer route from request to resolution.
-          </h2>
-          <p className="text-slate-600 text-xs sm:text-sm leading-relaxed max-w-sm pt-1">
-            WorkHub removes ambiguity from the everyday moments that keep teams moving.
-          </p>
-        </div>
-
-        <div className="lg:col-span-7 grid grid-cols-1 sm:grid-cols-3 gap-4">
-          <div className="bg-white rounded-2xl border border-teal-100 p-5 shadow-xs space-y-3">
-            <div className="w-7 h-7 rounded-full bg-[#0e4a5c] text-white flex items-center justify-center text-xs font-bold">
-              1
-            </div>
-            <h4 className="font-bold text-sm text-[#0d2836]">
-              Choose what you need
-            </h4>
-            <p className="text-xs text-slate-600 leading-relaxed">
-              Request time away or describe an internal issue in a few focused, guided steps.
-            </p>
-          </div>
-
-          <div className="bg-white rounded-2xl border border-teal-100 p-5 shadow-xs space-y-3">
-            <div className="w-7 h-7 rounded-full bg-[#0e4a5c] text-white flex items-center justify-center text-xs font-bold">
-              2
-            </div>
-            <h4 className="font-bold text-sm text-[#0d2836]">
-              Stay in the loop
-            </h4>
-            <p className="text-xs text-slate-600 leading-relaxed">
-              Get clear status updates, assigned ownership, and helpful next steps without chasing.
-            </p>
-          </div>
-
-          <div className="bg-white rounded-2xl border border-teal-100 p-5 shadow-xs space-y-3">
-            <div className="w-7 h-7 rounded-full bg-[#0e4a5c] text-white flex items-center justify-center text-xs font-bold">
-              3
-            </div>
-            <h4 className="font-bold text-sm text-[#0d2836]">
-              Move forward
-            </h4>
-            <p className="text-xs text-slate-600 leading-relaxed">
-              Make plans with confidence, receive swift resolution, and get back to meaningful work.
-            </p>
-          </div>
-        </div>
-      </section>
-
-      {/* Section 4: Built for People at Work */}
-      <section className="bg-[#e4f3f0] rounded-2xl border border-teal-200/80 p-6 sm:p-8 space-y-6">
-        <div className="space-y-1">
-          <span className="text-xs font-bold tracking-wider uppercase text-teal-800 block">
-            Built for People at Work
-          </span>
-          <h2 className="font-serif text-2xl sm:text-3xl font-bold text-[#0d2836]">
-            One shared source of clarity for employees and support teams.
-          </h2>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-          <div className="bg-white rounded-xl border border-teal-100/80 p-6 shadow-xs space-y-3 flex flex-col justify-between">
-            <div className="space-y-2">
-              <h3 className="font-bold text-sm text-[#0d2836]">
-                For employees
-              </h3>
-              <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
-                Spend less time wondering who to ask, what is pending, or where the latest guidance lives. Dedicated tools give you immediate answers and tracking.
-              </p>
-            </div>
+      {/* Role Shortcuts for Agents & HR Admin */}
+      {(isAgentOrHr || isHrAdmin) && (
+        <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+          {isManagerOrHr && (
             <Link
-              to="/leave"
-              className="text-xs font-semibold text-[#0e4a5c] hover:underline inline-flex items-center gap-1"
+              to="/approvals"
+              className="bg-white rounded-2xl border border-teal-100 p-4 shadow-2xs hover:border-teal-300 transition flex items-center gap-3"
             >
-              Access leave &amp; ticket tools &rarr;
-            </Link>
-          </div>
-
-          <div className="bg-white rounded-xl border border-teal-100/80 p-6 shadow-xs space-y-3 flex flex-col justify-between">
-            <div className="space-y-2">
-              <h3 className="font-bold text-sm text-[#0d2836]">
-                For HR and support teams
-              </h3>
-              <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
-                Create consistent service experiences with visibility, accountability, audit logging, and fewer manual handoffs across the company.
-              </p>
-            </div>
-            {hasAnyRole(['LINE_MANAGER', 'HR_ADMIN']) ? (
-              <Link
-                to="/approvals"
-                className="text-xs font-semibold text-[#0e4a5c] hover:underline inline-flex items-center gap-1"
-              >
-                Access manager queue &rarr;
-              </Link>
-            ) : hasRole('SUPPORT_AGENT') ? (
-              <Link
-                to="/agent-queue"
-                className="text-xs font-semibold text-[#0e4a5c] hover:underline inline-flex items-center gap-1"
-              >
-                Access agent queue &rarr;
-              </Link>
-            ) : (
-              <Link
-                to="/helpdesk"
-                className="text-xs font-semibold text-[#0e4a5c] hover:underline inline-flex items-center gap-1"
-              >
-                Access help desk &rarr;
-              </Link>
-            )}
-          </div>
-        </div>
-      </section>
-
-      {/* Section 5: What Each Section Contains (System Navigation Guide) */}
-      <section className="space-y-4">
-        <div className="space-y-1">
-          <span className="text-xs font-bold tracking-wider uppercase text-slate-400 block">
-            System Guide
-          </span>
-          <h2 className="text-base sm:text-lg font-bold text-[#0d2836]">
-            What each step in the platform provides
-          </h2>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-          {/* Card A: Leave Section */}
-          <div className="bg-white rounded-xl border border-teal-100 p-5 shadow-xs space-y-2">
-            <div className="flex items-center gap-2 text-[#0e4a5c]">
-              <span className="w-1.5 h-1.5 rounded-full bg-[#0e4a5c]" />
-              <h4 className="font-bold text-xs uppercase tracking-wider text-[#0d2836]">
-                Leave Portal
-              </h4>
-            </div>
-            <p className="text-xs text-slate-600">
-              Statutory leave balance quotas (Annual, Sick, Maternity, Paternity, Casual), date range validator, submission modal, and status tracking.
-            </p>
-            <Link to="/leave" className="text-xs text-[#0e4a5c] font-semibold hover:underline block pt-1">
-              Go to Leave Portal &rarr;
-            </Link>
-          </div>
-
-          {/* Card B: Help Desk Section */}
-          <div className="bg-white rounded-xl border border-teal-100 p-5 shadow-xs space-y-2">
-            <div className="flex items-center gap-2 text-[#0e4a5c]">
-              <span className="w-1.5 h-1.5 rounded-full bg-[#0e4a5c]" />
-              <h4 className="font-bold text-xs uppercase tracking-wider text-[#0d2836]">
-                Internal Help Desk
-              </h4>
-            </div>
-            <p className="text-xs text-slate-600">
-              Technical ticket submission, priority settings (Low, Medium, High, Urgent), automated category routing, and real-time resolution updates.
-            </p>
-            <Link to="/helpdesk" className="text-xs text-[#0e4a5c] font-semibold hover:underline block pt-1">
-              Go to Help Desk &rarr;
-            </Link>
-          </div>
-
-          {/* Card C: Manager Approvals */}
-          <div className="bg-white rounded-xl border border-teal-100 p-5 shadow-xs space-y-2">
-            <div className="flex items-center gap-2 text-[#0e4a5c]">
-              <span className="w-1.5 h-1.5 rounded-full bg-[#0e4a5c]" />
-              <h4 className="font-bold text-xs uppercase tracking-wider text-[#0d2836]">
-                Manager Approvals
-              </h4>
-            </div>
-            <p className="text-xs text-slate-600">
-              Department leave queue for line managers and HR admins to review, approve, or reject subordinate leave requests with notes.
-            </p>
-            {hasAnyRole(['LINE_MANAGER', 'HR_ADMIN']) ? (
-              <Link to="/approvals" className="text-xs text-[#0e4a5c] font-semibold hover:underline block pt-1">
-                Go to Approvals &rarr;
-              </Link>
-            ) : (
-              <div className="flex items-center justify-between pt-1">
-                <span className="text-[10px] font-medium text-amber-800 bg-amber-50 px-2 py-0.5 rounded border border-amber-200">
-                  Manager access required
-                </span>
-                <Link to="/leave" className="text-xs text-[#0e4a5c] font-semibold hover:underline">
-                  My requests &rarr;
-                </Link>
+              <div className="h-10 w-10 rounded-xl bg-[#e3f4f1] text-[#0e4a5c] flex items-center justify-center shrink-0">
+                <Users className="h-5 w-5" />
               </div>
-            )}
-          </div>
-
-          {/* Card D: Support Agent Queue */}
-          <div className="bg-white rounded-xl border border-teal-100 p-5 shadow-xs space-y-2">
-            <div className="flex items-center gap-2 text-[#0e4a5c]">
-              <span className="w-1.5 h-1.5 rounded-full bg-[#0e4a5c]" />
-              <h4 className="font-bold text-xs uppercase tracking-wider text-[#0d2836]">
-                Agent Queue
-              </h4>
-            </div>
-            <p className="text-xs text-slate-600">
-              Triage console for support agents to pick up unassigned tickets, investigate issues, update resolution status, and meet SLA timers.
-            </p>
-            {hasAnyRole(['SUPPORT_AGENT', 'HR_ADMIN']) ? (
-              <Link to="/agent-queue" className="text-xs text-[#0e4a5c] font-semibold hover:underline block pt-1">
-                Go to Agent Queue &rarr;
-              </Link>
-            ) : (
-              <div className="flex items-center justify-between pt-1">
-                <span className="text-[10px] font-medium text-[#0e4a5c] bg-[#e3f4f1] px-2 py-0.5 rounded border border-teal-200">
-                  Support Agent required
-                </span>
-                <Link to="/helpdesk" className="text-xs text-[#0e4a5c] font-semibold hover:underline">
-                  My tickets &rarr;
-                </Link>
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-[#0d2836]">Manager Approvals</div>
+                <div className="text-xs text-slate-500">{pendingApprovals.length} pending review</div>
               </div>
-            )}
-          </div>
-
-          {/* Card E: Administration */}
-          <div className="bg-white rounded-xl border border-teal-100 p-5 shadow-xs space-y-2">
-            <div className="flex items-center gap-2 text-[#0e4a5c]">
-              <span className="w-1.5 h-1.5 rounded-full bg-[#0e4a5c]" />
-              <h4 className="font-bold text-xs uppercase tracking-wider text-[#0d2836]">
-                Admin Console
-              </h4>
-            </div>
-            <p className="text-xs text-slate-600">
-              Organization user management, employee verification and account approvals, department hierarchies, and system configuration.
-            </p>
-            {hasRole('HR_ADMIN') ? (
-              <Link to="/admin" className="text-xs text-[#0e4a5c] font-semibold hover:underline block pt-1">
-                Go to Admin Console &rarr;
-              </Link>
-            ) : (
-              <div className="flex items-center justify-between pt-1">
-                <span className="text-[10px] font-medium text-slate-700 bg-slate-100 px-2 py-0.5 rounded border border-slate-200">
-                  HR Admin required
-                </span>
-                <Link to="/leave" className="text-xs text-[#0e4a5c] font-semibold hover:underline">
-                  Leave Portal &rarr;
-                </Link>
-              </div>
-            )}
-          </div>
-
-          {/* Card F: Policy & Compliance */}
-          <div className="bg-white rounded-xl border border-teal-100 p-5 shadow-xs space-y-2">
-            <div className="flex items-center gap-2 text-[#0e4a5c]">
-              <span className="w-1.5 h-1.5 rounded-full bg-[#0e4a5c]" />
-              <h4 className="font-bold text-xs uppercase tracking-wider text-[#0d2836]">
-                Statutory Compliance
-              </h4>
-            </div>
-            <p className="text-xs text-slate-600">
-              Employment Act 2007 standard policies, paid leave rules, SLA turnaround thresholds, and organizational transparency.
-            </p>
-            <Link to="/leave" className="text-xs text-[#0e4a5c] font-semibold hover:underline block pt-1">
-              View Policy Terms &rarr;
             </Link>
-          </div>
-        </div>
-      </section>
-
-      {/* Section 6: Dark Petrol Final CTA Banner */}
-      <section className="bg-[#0f2e3d] rounded-2xl p-8 sm:p-12 text-center text-white space-y-4 shadow-sm">
-        <h2 className="font-serif text-2xl sm:text-3xl lg:text-4xl font-bold tracking-tight max-w-xl mx-auto leading-snug">
-          Work feels better when the next step is obvious.
-        </h2>
-        <p className="text-slate-300 text-xs sm:text-sm max-w-md mx-auto leading-relaxed">
-          Select any tool above to manage your leave requests, check team approvals, or get internal technical help desk assistance.
-        </p>
-        <div className="pt-2 flex flex-wrap items-center justify-center gap-3">
-          <Link
-            to="/leave"
-            className="inline-flex items-center justify-center px-6 py-2.5 bg-[#2dd4bf] hover:bg-[#14b8a6] text-[#0a2734] font-bold text-sm rounded-xl shadow-xs transition cursor-pointer"
-          >
-            Request leave now
-          </Link>
-          <Link
-            to="/helpdesk"
-            className="inline-flex items-center justify-center px-6 py-2.5 bg-white/10 hover:bg-white/20 text-white font-semibold text-sm rounded-xl border border-white/20 transition cursor-pointer"
-          >
-            Submit a help ticket
-          </Link>
-        </div>
-      </section>
+          )}
+          {isAgentOrHr && (
+            <Link
+              to="/agent-queue"
+              className="bg-white rounded-2xl border border-teal-100 p-4 shadow-2xs hover:border-teal-300 transition flex items-center gap-3"
+            >
+              <div className="h-10 w-10 rounded-xl bg-[#e3f4f1] text-[#0e4a5c] flex items-center justify-center shrink-0">
+                <Headphones className="h-5 w-5" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-[#0d2836]">Support Agent Queue</div>
+                <div className="text-xs text-slate-500">{activeQueueTickets.length} active ticket{activeQueueTickets.length === 1 ? '' : 's'}</div>
+              </div>
+            </Link>
+          )}
+          {isHrAdmin && (
+            <Link
+              to="/admin"
+              className="bg-white rounded-2xl border border-teal-100 p-4 shadow-2xs hover:border-teal-300 transition flex items-center gap-3"
+            >
+              <div className="h-10 w-10 rounded-xl bg-[#e3f4f1] text-[#0e4a5c] flex items-center justify-center shrink-0">
+                <ShieldAlert className="h-5 w-5" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-[#0d2836]">System Administration</div>
+                <div className="text-xs text-slate-500">
+                  {pendingRegistrations.length} registration{pendingRegistrations.length === 1 ? '' : 's'} awaiting approval
+                </div>
+              </div>
+            </Link>
+          )}
+        </section>
+      )}
     </div>
   );
 };

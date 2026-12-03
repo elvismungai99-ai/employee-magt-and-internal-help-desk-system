@@ -23,6 +23,7 @@ import com.leavemgt.leave.engine.AccrualRunResult;
 import com.leavemgt.leave.engine.BalanceAccrualEngine;
 import com.leavemgt.leave.entity.*;
 import com.leavemgt.leave.repository.*;
+import com.leavemgt.leave.service.HolidayService;
 import com.leavemgt.leave.service.LeaveRequestService;
 import com.leavemgt.notification.service.NotificationDispatcher;
 import com.leavemgt.notification.service.NotificationSender;
@@ -166,6 +167,9 @@ class Phase7ScheduledEnginesAndEventPipelineIntegrationTest {
     @Autowired
     private LeaveBalanceService leaveBalanceService;
 
+    @Autowired
+    private HolidayService holidayService;
+
     private String hrAdminToken;
     private UUID hrAdminId;
 
@@ -268,22 +272,40 @@ class Phase7ScheduledEnginesAndEventPipelineIntegrationTest {
         int testYear = 2026;
         int testMonth = 10;
 
-        AccrualRunResult result = balanceAccrualEngine.runAccrual(testYear, testMonth, "TEST_RUNNER");
-
-        assertThat(result.getStatus()).isEqualTo("SUCCESS");
-        assertThat(result.getBalancesAccrued()).isGreaterThan(0);
-        assertThat(result.getFailureCount()).isEqualTo(0);
-
-        // Verify agent's balance was credited
-        LeaveBalance balance = leaveBalanceRepository.findByUserIdAndLeaveTypeIdAndYear(agentId, annualLeaveTypeId, testYear)
+        // Configure a monthly-accruing policy on ANNUAL for accrual engine verification, then restore
+        LeavePolicy annualPolicy = leavePolicyRepository
+                .findByLeaveTypeIdAndEffectiveYearAndIsActiveTrue(annualLeaveTypeId, testYear)
                 .orElseThrow();
-        assertThat(balance.getAccruedDays()).isGreaterThan(BigDecimal.ZERO);
+        BigDecimal originalRate = annualPolicy.getMonthlyAccrualRate();
+        annualPolicy.setMonthlyAccrualRate(new BigDecimal("1.75"));
+        leavePolicyRepository.save(annualPolicy);
 
-        // Verify transaction logged
-        String periodPattern = String.format("%%%02d/%d%%", testMonth, testYear);
-        boolean txExists = balanceTransactionRepository.existsByLeaveBalanceIdAndTransactionTypeAndDescriptionLike(
-                balance.getId(), TransactionType.SCHEDULED_ACCRUAL, periodPattern);
-        assertThat(txExists).isTrue();
+        LeaveBalance agentBal = leaveBalanceRepository.findByUserIdAndLeaveTypeIdAndYear(agentId, annualLeaveTypeId, testYear)
+                .orElseThrow();
+        agentBal.setAccruedDays(BigDecimal.ZERO);
+        leaveBalanceRepository.save(agentBal);
+
+        try {
+            AccrualRunResult result = balanceAccrualEngine.runAccrual(testYear, testMonth, "TEST_RUNNER");
+
+            assertThat(result.getStatus()).isEqualTo("SUCCESS");
+            assertThat(result.getBalancesAccrued()).isGreaterThan(0);
+            assertThat(result.getFailureCount()).isEqualTo(0);
+
+            // Verify agent's balance was credited
+            LeaveBalance balance = leaveBalanceRepository.findByUserIdAndLeaveTypeIdAndYear(agentId, annualLeaveTypeId, testYear)
+                    .orElseThrow();
+            assertThat(balance.getAccruedDays()).isGreaterThan(BigDecimal.ZERO);
+
+            // Verify transaction logged
+            String periodPattern = String.format("%%%02d/%d%%", testMonth, testYear);
+            boolean txExists = balanceTransactionRepository.existsByLeaveBalanceIdAndTransactionTypeAndDescriptionLike(
+                    balance.getId(), TransactionType.SCHEDULED_ACCRUAL, periodPattern);
+            assertThat(txExists).isTrue();
+        } finally {
+            annualPolicy.setMonthlyAccrualRate(originalRate);
+            leavePolicyRepository.save(annualPolicy);
+        }
     }
 
     @Test
@@ -293,20 +315,32 @@ class Phase7ScheduledEnginesAndEventPipelineIntegrationTest {
         int testYear = 2026;
         int testMonth = 10;
 
-        LeaveBalance beforeBalance = leaveBalanceRepository.findByUserIdAndLeaveTypeIdAndYear(agentId, annualLeaveTypeId, testYear)
+        LeavePolicy annualPolicy = leavePolicyRepository
+                .findByLeaveTypeIdAndEffectiveYearAndIsActiveTrue(annualLeaveTypeId, testYear)
                 .orElseThrow();
-        BigDecimal accruedBefore = beforeBalance.getAccruedDays();
+        BigDecimal originalRate = annualPolicy.getMonthlyAccrualRate();
+        annualPolicy.setMonthlyAccrualRate(new BigDecimal("1.75"));
+        leavePolicyRepository.save(annualPolicy);
 
-        // Run accrual again for the exact same period
-        AccrualRunResult secondResult = balanceAccrualEngine.runAccrual(testYear, testMonth, "TEST_RUNNER");
+        try {
+            LeaveBalance beforeBalance = leaveBalanceRepository.findByUserIdAndLeaveTypeIdAndYear(agentId, annualLeaveTypeId, testYear)
+                    .orElseThrow();
+            BigDecimal accruedBefore = beforeBalance.getAccruedDays();
 
-        assertThat(secondResult.getStatus()).isEqualTo("SUCCESS");
-        assertThat(secondResult.getBalancesAccrued()).isEqualTo(0);
-        assertThat(secondResult.getSkippedCount()).isGreaterThan(0);
+            // Run accrual again for the exact same period
+            AccrualRunResult secondResult = balanceAccrualEngine.runAccrual(testYear, testMonth, "TEST_RUNNER");
 
-        LeaveBalance afterBalance = leaveBalanceRepository.findByUserIdAndLeaveTypeIdAndYear(agentId, annualLeaveTypeId, testYear)
-                .orElseThrow();
-        assertThat(afterBalance.getAccruedDays()).isEqualByComparingTo(accruedBefore);
+            assertThat(secondResult.getStatus()).isEqualTo("SUCCESS");
+            assertThat(secondResult.getBalancesAccrued()).isEqualTo(0);
+            assertThat(secondResult.getSkippedCount()).isGreaterThan(0);
+
+            LeaveBalance afterBalance = leaveBalanceRepository.findByUserIdAndLeaveTypeIdAndYear(agentId, annualLeaveTypeId, testYear)
+                    .orElseThrow();
+            assertThat(afterBalance.getAccruedDays()).isEqualByComparingTo(accruedBefore);
+        } finally {
+            annualPolicy.setMonthlyAccrualRate(originalRate);
+            leavePolicyRepository.save(annualPolicy);
+        }
     }
 
     // =========================================================================
@@ -380,16 +414,26 @@ class Phase7ScheduledEnginesAndEventPipelineIntegrationTest {
     @Order(5)
     @DisplayName("5. Leave Approval: Publishes LeaveApproved event in event_outbox in the same transaction")
     void test5_LeaveApproval_PublishesLeaveApprovedEvent() throws Exception {
-        // Ensure balance exists for agent
-        LeaveBalance balance = leaveBalanceRepository.findByUserIdAndLeaveTypeIdAndYear(agentId, annualLeaveTypeId, 2026)
+        // Find 3 consecutive working days in the same year
+        LocalDate nextMon = LocalDate.now().plusDays(1).with(java.time.temporal.TemporalAdjusters.nextOrSame(java.time.DayOfWeek.MONDAY));
+        while (nextMon.getYear() != nextMon.plusDays(2).getYear()
+                || !holidayService.isWorkingDay(nextMon)
+                || !holidayService.isWorkingDay(nextMon.plusDays(1))
+                || !holidayService.isWorkingDay(nextMon.plusDays(2))) {
+            nextMon = nextMon.plusWeeks(1);
+        }
+        LocalDate nextWed = nextMon.plusDays(2);
+
+        // Ensure balance exists for agent in leave year
+        int leaveYear = nextMon.getYear();
+        User agentUser = userRepository.findById(agentId).orElseThrow();
+        leaveBalanceService.initializeBalancesForUser(agentUser, leaveYear);
+        LeaveBalance balance = leaveBalanceRepository.findByUserIdAndLeaveTypeIdAndYear(agentId, annualLeaveTypeId, leaveYear)
                 .orElseThrow();
         balance.setAccruedDays(BigDecimal.valueOf(21.0));
         leaveBalanceRepository.save(balance);
 
         // Submit leave request for Agent
-        LocalDate nextMon = LocalDate.now().plusWeeks(1).with(java.time.temporal.TemporalAdjusters.nextOrSame(java.time.DayOfWeek.MONDAY));
-        LocalDate nextWed = nextMon.plusDays(2);
-
         SubmitLeaveRequest leaveReq = SubmitLeaveRequest.builder()
                 .leaveTypeId(annualLeaveTypeId)
                 .startDate(nextMon)
@@ -477,7 +521,7 @@ class Phase7ScheduledEnginesAndEventPipelineIntegrationTest {
         int processed = eventOutboxPoller.pollAndProcess();
         assertThat(processed).isGreaterThan(0);
 
-        // 1. Verify OutOfOfficeRecord created
+        // 1. Verify OutOfOfficeRecord created; future-dated leave must NOT prematurely strip tickets (F1)
         List<OutOfOfficeRecord> oooRecords = oooRecordRepository.findByLeaveRequestId(activeLeaveRequestId);
         assertThat(oooRecords).hasSize(1);
         OutOfOfficeRecord oooRecord = oooRecords.get(0);
@@ -485,7 +529,16 @@ class Phase7ScheduledEnginesAndEventPipelineIntegrationTest {
         assertThat(oooRecord.getSyncStatus()).isEqualTo(OooSyncStatus.SYNCED);
         assertThat(oooRecord.getSourceEventId()).isNotNull();
 
-        // 2. Verify both tickets unassigned and status set to TRIAGED
+        Ticket stillAssigned1 = ticketRepository.findById(openTicket1Id).orElseThrow();
+        assertThat(stillAssigned1.getAssignedAgent()).isNotNull();
+        assertThat(stillAssigned1.getAssignedAgent().getId()).isEqualTo(agentId);
+
+        // 2. Simulate arrival on leave start date and run sweepActiveOooRecords()
+        oooRecord.setStartDate(LocalDate.now());
+        oooRecordRepository.save(oooRecord);
+        oooSyncHandler.sweepActiveOooRecords();
+
+        // Verify both tickets are now unassigned and status set to TRIAGED
         Ticket refreshed1 = ticketRepository.findById(openTicket1Id).orElseThrow();
         assertThat(refreshed1.getAssignedAgent()).isNull();
         assertThat(refreshed1.getStatus()).isEqualTo(TicketStatus.TRIAGED);
@@ -570,8 +623,13 @@ class Phase7ScheduledEnginesAndEventPipelineIntegrationTest {
         Notification saved = notificationRepository.save(notification);
 
         try {
-            notificationSender.send(saved);
-            saved.setStatus(NotificationStatus.SENT);
+            boolean delivered = notificationSender.send(saved);
+            if (delivered) {
+                saved.setStatus(NotificationStatus.SENT);
+                saved.setSentAt(OffsetDateTime.now());
+            } else {
+                saved.setStatus(NotificationStatus.SKIPPED);
+            }
         } catch (Exception e) {
             saved.setStatus(NotificationStatus.FAILED);
         }
@@ -585,8 +643,8 @@ class Phase7ScheduledEnginesAndEventPipelineIntegrationTest {
 
         assertThat(recovered).isGreaterThanOrEqualTo(1);
         Notification retried = notificationRepository.findById(saved.getId()).orElseThrow();
-        assertThat(retried.getStatus()).isEqualTo(NotificationStatus.SENT);
-        assertThat(retried.getSentAt()).isNotNull();
+        assertThat(retried.getStatus()).isEqualTo(NotificationStatus.SKIPPED);
+        assertThat(retried.getSentAt()).isNull();
     }
 
     // =========================================================================

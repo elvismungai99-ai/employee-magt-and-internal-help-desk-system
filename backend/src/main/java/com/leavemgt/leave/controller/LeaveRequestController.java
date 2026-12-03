@@ -159,8 +159,11 @@ public class LeaveRequestController {
             endDate = tmp;
         }
         UUID departmentId = parseUuidOrNull(departmentIdStr);
+        boolean isHrAdmin = isHrAdmin(authentication);
+        boolean isLineManager = isLineManager(authentication);
 
-        List<DepartmentOverlapResponse> overlaps = leaveRequestService.getDepartmentOverlap(callerId, startDate, endDate, departmentId);
+        List<DepartmentOverlapResponse> overlaps = leaveRequestService.getDepartmentOverlap(
+                callerId, startDate, endDate, departmentId, isHrAdmin, isLineManager);
         return ResponseEntity.ok(ApiResponse.success(overlaps, "Department overlap retrieved successfully"));
     }
 
@@ -183,8 +186,11 @@ public class LeaveRequestController {
             endDate = tmp;
         }
         UUID departmentId = parseUuidOrNull(departmentIdStr);
+        boolean isHrAdmin = isHrAdmin(authentication);
+        boolean isLineManager = isLineManager(authentication);
 
-        List<TeamCapacityDayResponse> capacity = leaveRequestService.getTeamCapacityHeatmap(callerId, startDate, endDate, departmentId);
+        List<TeamCapacityDayResponse> capacity = leaveRequestService.getTeamCapacityHeatmap(
+                callerId, startDate, endDate, departmentId, isHrAdmin, isLineManager);
         return ResponseEntity.ok(ApiResponse.success(capacity, "Team capacity retrieved successfully"));
     }
 
@@ -250,6 +256,12 @@ public class LeaveRequestController {
         if (authentication == null) return false;
         return authentication.getAuthorities().stream()
                 .anyMatch(a -> "ROLE_HR_ADMIN".equals(a.getAuthority()) || "HR_ADMIN".equals(a.getAuthority()));
+    }
+
+    private boolean isLineManager(Authentication authentication) {
+        if (authentication == null) return false;
+        return authentication.getAuthorities().stream()
+                .anyMatch(a -> "ROLE_LINE_MANAGER".equals(a.getAuthority()) || "LINE_MANAGER".equals(a.getAuthority()));
     }
 
     private LocalDate parseDateOrDefault(String dateStr, LocalDate defaultVal) {

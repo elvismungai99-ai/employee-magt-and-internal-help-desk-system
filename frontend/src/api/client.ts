@@ -4,28 +4,66 @@ import { ApiResponse, AuthResponseData } from '../types';
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || '';
 
 const ACCESS_TOKEN_KEY = 'auth_access_token';
+const REFRESH_TOKEN_KEY = 'auth_refresh_token';
+const AUTH_BROADCAST_CHANNEL = 'workhub_auth_channel';
 
 let inMemoryAccessToken: string | null = null;
 let logoutCallback: (() => void) | null = null;
 
-export const setAccessToken = (token: string | null) => {
+const authChannel: BroadcastChannel | null =
+  typeof window !== 'undefined' && 'BroadcastChannel' in window
+    ? new BroadcastChannel(AUTH_BROADCAST_CHANNEL)
+    : null;
+
+if (authChannel) {
+  authChannel.onmessage = (event) => {
+    const msg = event.data;
+    if (msg?.type === 'TOKENS_UPDATED') {
+      inMemoryAccessToken = msg.accessToken || null;
+      if (msg.accessToken) {
+        sessionStorage.setItem(ACCESS_TOKEN_KEY, msg.accessToken);
+        if (msg.persistent) {
+          localStorage.setItem(ACCESS_TOKEN_KEY, msg.accessToken);
+        }
+      }
+      if (msg.refreshToken) {
+        sessionStorage.setItem(REFRESH_TOKEN_KEY, msg.refreshToken);
+        if (msg.persistent) {
+          localStorage.setItem(REFRESH_TOKEN_KEY, msg.refreshToken);
+        }
+      }
+    } else if (msg?.type === 'LOGOUT') {
+      inMemoryAccessToken = null;
+      sessionStorage.removeItem(ACCESS_TOKEN_KEY);
+      sessionStorage.removeItem(REFRESH_TOKEN_KEY);
+      localStorage.removeItem(ACCESS_TOKEN_KEY);
+      localStorage.removeItem(REFRESH_TOKEN_KEY);
+      if (logoutCallback) logoutCallback();
+    }
+  };
+}
+
+export const setAccessToken = (token: string | null, persistent?: boolean) => {
   inMemoryAccessToken = token;
   if (token) {
     sessionStorage.setItem(ACCESS_TOKEN_KEY, token);
+    if (persistent || isPersistentSession()) {
+      localStorage.setItem(ACCESS_TOKEN_KEY, token);
+    }
   } else {
     sessionStorage.removeItem(ACCESS_TOKEN_KEY);
+    localStorage.removeItem(ACCESS_TOKEN_KEY);
   }
 };
 
 export const getAccessToken = (): string | null => {
   if (!inMemoryAccessToken) {
-    inMemoryAccessToken = sessionStorage.getItem(ACCESS_TOKEN_KEY);
+    inMemoryAccessToken =
+      sessionStorage.getItem(ACCESS_TOKEN_KEY) ||
+      (isPersistentSession() ? localStorage.getItem(ACCESS_TOKEN_KEY) : null);
   }
   return inMemoryAccessToken;
 };
-
-// Refresh token helper: uses localStorage for persistent "remember me" sessions, falling back to sessionStorage
-const REFRESH_TOKEN_KEY = 'auth_refresh_token';
 
 export const getStoredRefreshToken = (): string | null => {
   return localStorage.getItem(REFRESH_TOKEN_KEY) || sessionStorage.getItem(REFRESH_TOKEN_KEY);
@@ -46,7 +84,82 @@ export const setStoredRefreshToken = (token: string | null, persistent: boolean 
   } else {
     localStorage.removeItem(REFRESH_TOKEN_KEY);
     sessionStorage.removeItem(REFRESH_TOKEN_KEY);
+    localStorage.removeItem(ACCESS_TOKEN_KEY);
+    sessionStorage.removeItem(ACCESS_TOKEN_KEY);
   }
+};
+
+export const broadcastLogout = () => {
+  authChannel?.postMessage({ type: 'LOGOUT' });
+};
+
+let sharedRefreshPromise: Promise<AuthResponseData> | null = null;
+
+/**
+ * Coordinates token refresh across all tabs using Web Locks (navigator.locks)
+ * and BroadcastChannel so opening multiple tabs shares one refresh call.
+ */
+export const refreshSessionShared = async (): Promise<AuthResponseData> => {
+  if (sharedRefreshPromise) {
+    return sharedRefreshPromise;
+  }
+
+  const runRefresh = async (): Promise<AuthResponseData> => {
+    const tokenBeforeLock = getStoredRefreshToken();
+    if (!tokenBeforeLock) {
+      throw new Error('No refresh token available');
+    }
+
+    const executeLocked = async (): Promise<AuthResponseData> => {
+      const currentRefreshToken = getStoredRefreshToken();
+      if (!currentRefreshToken) {
+        throw new Error('No refresh token available');
+      }
+
+      // If another tab already rotated the token while we waited for the lock, adopt it
+      const sharedAccess = localStorage.getItem(ACCESS_TOKEN_KEY);
+      if (currentRefreshToken !== tokenBeforeLock && sharedAccess) {
+        setAccessToken(sharedAccess, true);
+        return {
+          accessToken: sharedAccess,
+          refreshToken: currentRefreshToken,
+          tokenType: 'Bearer',
+          expiresIn: 1800,
+          userId: '',
+          email: '',
+          fullName: '',
+          roles: [],
+        };
+      }
+
+      const wasPersistent = isPersistentSession();
+      const refreshResponse = await axios.post<ApiResponse<AuthResponseData>>(
+        `${API_BASE_URL}/api/auth/refresh`,
+        { refreshToken: currentRefreshToken },
+        { headers: { 'Content-Type': 'application/json' } }
+      );
+      const newAuth = refreshResponse.data.data;
+      setAccessToken(newAuth.accessToken, wasPersistent);
+      setStoredRefreshToken(newAuth.refreshToken, wasPersistent);
+      authChannel?.postMessage({
+        type: 'TOKENS_UPDATED',
+        accessToken: newAuth.accessToken,
+        refreshToken: newAuth.refreshToken,
+        persistent: wasPersistent,
+      });
+      return newAuth;
+    };
+
+    if (typeof navigator !== 'undefined' && navigator.locks?.request) {
+      return navigator.locks.request('workhub_auth_refresh', executeLocked);
+    }
+    return executeLocked();
+  };
+
+  sharedRefreshPromise = runRefresh().finally(() => {
+    sharedRefreshPromise = null;
+  });
+  return sharedRefreshPromise;
 };
 
 export const registerLogoutCallback = (cb: () => void) => {
@@ -157,16 +270,7 @@ apiClient.interceptors.response.use(
       isRefreshing = true;
 
       try {
-        const refreshResponse = await axios.post<ApiResponse<AuthResponseData>>(
-          `${API_BASE_URL}/api/auth/refresh`,
-          { refreshToken },
-          { headers: { 'Content-Type': 'application/json' } }
-        );
-
-        const newAuth = refreshResponse.data.data;
-        const wasPersistent = !!localStorage.getItem(REFRESH_TOKEN_KEY);
-        setAccessToken(newAuth.accessToken);
-        setStoredRefreshToken(newAuth.refreshToken, wasPersistent);
+        const newAuth = await refreshSessionShared();
 
         processQueue(null, newAuth.accessToken);
 

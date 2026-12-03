@@ -55,13 +55,22 @@ public class LeaveBalance {
     @Column(name = "carried_over_days", nullable = false, precision = 5, scale = 2)
     private BigDecimal carriedOverDays = BigDecimal.ZERO;
 
+    @Builder.Default
+    @Column(name = "comp_off_days", nullable = false, precision = 5, scale = 2)
+    private BigDecimal compOffDays = BigDecimal.ZERO;
+
     @UpdateTimestamp
     @Column(name = "updated_at", nullable = false)
     private OffsetDateTime updatedAt;
 
+    public BigDecimal getTotalPoolDays() {
+        return (accruedDays != null ? accruedDays : BigDecimal.ZERO)
+                .add(carriedOverDays != null ? carriedOverDays : BigDecimal.ZERO)
+                .add(compOffDays != null ? compOffDays : BigDecimal.ZERO);
+    }
+
     public BigDecimal getAvailableDays() {
-        BigDecimal totalAccrued = (accruedDays != null ? accruedDays : BigDecimal.ZERO)
-                .add(carriedOverDays != null ? carriedOverDays : BigDecimal.ZERO);
+        BigDecimal totalAccrued = getTotalPoolDays();
         BigDecimal totalDeductions = (usedDays != null ? usedDays : BigDecimal.ZERO)
                 .add(pendingDays != null ? pendingDays : BigDecimal.ZERO);
         BigDecimal available = totalAccrued.subtract(totalDeductions);

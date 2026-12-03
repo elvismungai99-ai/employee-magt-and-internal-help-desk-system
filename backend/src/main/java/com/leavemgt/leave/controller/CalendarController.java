@@ -52,9 +52,15 @@ public class CalendarController {
 
         User user = userRepository.findById(callerId).orElse(null);
         UUID deptId = user != null && user.getDepartment() != null ? user.getDepartment().getId() : null;
+        boolean isHrAdmin = authentication.getAuthorities().stream()
+                .anyMatch(a -> "ROLE_HR_ADMIN".equals(a.getAuthority()) || "HR_ADMIN".equals(a.getAuthority()));
+        boolean isLineManager = authentication.getAuthorities().stream()
+                .anyMatch(a -> "ROLE_LINE_MANAGER".equals(a.getAuthority()) || "LINE_MANAGER".equals(a.getAuthority()));
 
         log.info("Generating department.ics for department {}", deptId);
-        String ics = deptId != null ? calendarService.generateIcsForDepartment(deptId) : calendarService.generateIcsForUser(callerId);
+        String ics = deptId != null
+                ? calendarService.generateIcsForDepartment(deptId, callerId, isHrAdmin, isLineManager)
+                : calendarService.generateIcsForUser(callerId);
         byte[] bytes = ics.getBytes(StandardCharsets.UTF_8);
 
         return ResponseEntity.ok()

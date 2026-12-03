@@ -2,7 +2,7 @@ server:
   address: 0.0.0.0
   port: ${PORT:8080}
   shutdown: graceful
-  forward-headers-strategy: framework
+  forward-headers-strategy: ${FORWARD_HEADERS_STRATEGY:none}
   servlet:
     context-path: /
   tomcat:
@@ -57,6 +57,7 @@ jwt:
   secret: ${JWT_SECRET:}
   access-token-expiration-ms: ${JWT_ACCESS_EXPIRATION_MS:1800000} # 30 minutes (short-lived; frontend refreshes silently)
   refresh-token-expiration-ms: ${JWT_REFRESH_EXPIRATION_MS:604800000} # 7 days
+  refresh-grace-period-seconds: ${JWT_REFRESH_GRACE_PERIOD_SECONDS:15}
 
 app:
   timezone: ${APP_TIMEZONE:Africa/Nairobi}
@@ -69,10 +70,13 @@ app:
     max-age-seconds: ${CORS_MAX_AGE_SECONDS:3600}
   security:
     bcrypt-strength: ${BCRYPT_STRENGTH:12}
+    trusted-proxies: ${APP_TRUSTED_PROXIES:}
   auth:
     require-registration-approval: ${REQUIRE_REGISTRATION_APPROVAL:true}
     max-failed-attempts: ${AUTH_MAX_FAILED_ATTEMPTS:5}
+    base-backoff-seconds: ${AUTH_BASE_BACKOFF_SECONDS:5}
     lockout-duration-minutes: ${AUTH_LOCKOUT_DURATION_MINUTES:15}
+    max-registrations-per-ip: ${AUTH_MAX_REGISTRATIONS_PER_IP:100}
     rate-limiter:
       max-entries: ${RATE_LIMITER_MAX_ENTRIES:10000}
   admin:

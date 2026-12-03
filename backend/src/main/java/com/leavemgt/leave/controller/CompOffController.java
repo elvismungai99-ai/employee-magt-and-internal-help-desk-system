@@ -8,6 +8,7 @@ import com.leavemgt.leave.service.CompOffService;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 
@@ -62,6 +63,7 @@ public class CompOffController {
     }
 
     @GetMapping("/all")
+    @PreAuthorize("hasAnyAuthority('ROLE_HR_ADMIN', 'HR_ADMIN')")
     public ResponseEntity<ApiResponse<List<CompOffResponse>>> getAllRequests(Authentication authentication) {
         UUID callerId = extractUserId(authentication);
         if (callerId == null) {
@@ -69,7 +71,7 @@ public class CompOffController {
         }
 
         boolean isHrAdmin = isHrAdmin(authentication);
-        List<CompOffResponse> responses = compOffService.getAllRequests(isHrAdmin);
+        List<CompOffResponse> responses = compOffService.getAllRequests(callerId, isHrAdmin);
         return ResponseEntity.ok(ApiResponse.success(responses, "All compensatory off requests retrieved"));
     }
 

@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useId } from 'react';
 import { AlertTriangle, AlertCircle, Info, X } from 'lucide-react';
 
 export interface ConfirmModalProps {
@@ -24,6 +24,9 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
   variant = 'danger',
   isLoading = false,
 }) => {
+  const titleId = useId();
+  const descId = useId();
+
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && isOpen && !isLoading) {
@@ -58,27 +61,34 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
     <div className="fixed inset-0 z-50 overflow-y-auto">
       <div className="flex min-h-screen items-center justify-center p-4 text-center sm:p-0">
         <div
+          aria-hidden="true"
           className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs transition-opacity"
           onClick={() => {
             if (!isLoading) onClose();
           }}
         />
 
-        <div className="relative transform overflow-hidden rounded-2xl bg-white dark:bg-[#11222b] text-left shadow-2xl border border-teal-100 dark:border-[#1e3845] transition-all w-full max-w-md my-8 p-6">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby={titleId}
+          aria-describedby={descId}
+          className="relative transform overflow-hidden rounded-2xl bg-white dark:bg-[#11222b] text-left shadow-2xl border border-teal-100 dark:border-[#1e3845] transition-all w-full max-w-md my-8 p-6"
+        >
           <div className="flex items-start gap-4">
             <div className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl ${variantConfig.iconBg}`}>
               {variantConfig.icon}
             </div>
             <div className="flex-1 min-w-0">
-              <h3 className="text-base font-bold text-[#0d2836] dark:text-slate-100 leading-snug">{title}</h3>
-              <p className="mt-2 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">{message}</p>
+              <h3 id={titleId} className="text-base font-bold text-[#0d2836] dark:text-slate-100 leading-snug">{title}</h3>
+              <p id={descId} className="mt-2 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">{message}</p>
             </div>
             <button
               type="button"
               onClick={onClose}
               disabled={isLoading}
               className="rounded-lg p-1 text-slate-400 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-700 dark:hover:text-slate-200 transition"
-              aria-label="Close"
+              aria-label="Close dialog"
             >
               <X className="w-4 h-4" />
             </button>

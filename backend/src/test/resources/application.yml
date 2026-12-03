@@ -1,5 +1,6 @@
 server:
   port: ${PORT:8080}
+  forward-headers-strategy: none
   servlet:
     context-path: /
 
@@ -25,6 +26,7 @@ jwt:
   secret: ${JWT_SECRET:404E635266556A586E3272357538782F413F4428472B4B6250645367566B5970}
   access-token-expiration-ms: ${JWT_ACCESS_EXPIRATION_MS:900000}
   refresh-token-expiration-ms: ${JWT_REFRESH_EXPIRATION_MS:604800000}
+  refresh-grace-period-seconds: ${JWT_REFRESH_GRACE_PERIOD_SECONDS:15}
 
 app:
   timezone: ${APP_TIMEZONE:Africa/Nairobi}
@@ -35,9 +37,12 @@ app:
     max-age-seconds: ${CORS_MAX_AGE_SECONDS:3600}
   security:
     bcrypt-strength: ${BCRYPT_STRENGTH:12}
+    trusted-proxies: ${APP_TRUSTED_PROXIES:}
   auth:
     require-registration-approval: ${REQUIRE_REGISTRATION_APPROVAL:false}
     max-failed-attempts: ${AUTH_MAX_FAILED_ATTEMPTS:5}
+    max-registrations-per-ip: ${AUTH_MAX_REGISTRATIONS_PER_IP:100}
+    base-backoff-seconds: ${AUTH_BASE_BACKOFF_SECONDS:5}
     lockout-duration-minutes: ${AUTH_LOCKOUT_DURATION_MINUTES:15}
     rate-limiter:
       max-entries: ${RATE_LIMITER_MAX_ENTRIES:10000}

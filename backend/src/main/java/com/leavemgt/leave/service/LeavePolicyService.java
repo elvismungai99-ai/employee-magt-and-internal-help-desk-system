@@ -20,6 +20,9 @@ public class LeavePolicyService {
     private final LeavePolicyRepository policyRepository;
     private final LeaveTypeRepository leaveTypeRepository;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.leavemgt.platform.service.AuditLogService auditLogService;
+
     public LeavePolicyService(LeavePolicyRepository policyRepository,
                               LeaveTypeRepository leaveTypeRepository) {
         this.policyRepository = policyRepository;
@@ -67,6 +70,12 @@ public class LeavePolicyService {
                 .build();
 
         LeavePolicy saved = policyRepository.save(newPolicy);
+        if (auditLogService != null) {
+            auditLogService.log(null, "HR_ADMIN", "LEAVE_POLICY_CONFIGURED", "LEAVE_POLICY", saved.getId().toString(),
+                    String.format("Configured policy '%s' for %s (%d): %s days",
+                            saved.getPolicyName(), leaveType.getCode(), saved.getEffectiveYear(), saved.getAnnualAllowance()),
+                    null);
+        }
         return mapToDto(saved);
     }
 

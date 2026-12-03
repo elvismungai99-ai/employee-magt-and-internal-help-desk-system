@@ -1,7 +1,7 @@
 package com.leavemgt.identity.dto;
 
+import com.leavemgt.common.validation.StrongPassword;
 import jakarta.validation.constraints.NotBlank;
-import jakarta.validation.constraints.Size;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
@@ -14,6 +14,6 @@ import lombok.NoArgsConstructor;
 public class ResetPasswordRequest {
 
     @NotBlank(message = "New password is required")
-    @Size(min = 8, max = 72, message = "New password must be between 8 and 72 characters")
+    @StrongPassword
     private String newPassword;
 }

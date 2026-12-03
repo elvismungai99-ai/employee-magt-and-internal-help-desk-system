@@ -48,9 +48,16 @@ public class User {
     @Column(length = 50)
     private String phone;
 
+    @Column(length = 20)
+    private String gender;
+
     @Builder.Default
     @Column(nullable = false, length = 20)
     private String status = "ACTIVE";
+
+    @Builder.Default
+    @Column(name = "token_version", nullable = false)
+    private Integer tokenVersion = 0;
 
     @CreationTimestamp
     @Column(name = "created_at", nullable = false, updatable = false)
@@ -69,6 +76,10 @@ public class User {
         inverseJoinColumns = @JoinColumn(name = "role_id")
     )
     private Set<Role> roles = new HashSet<>();
+
+    public void incrementTokenVersion() {
+        this.tokenVersion = (this.tokenVersion == null ? 0 : this.tokenVersion) + 1;
+    }
 
     public String getFullName() {
         String first = firstName != null ? firstName.trim() : "";

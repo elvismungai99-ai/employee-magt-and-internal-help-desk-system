@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   CalendarDays,
   Calendar as CalendarIcon,
@@ -48,6 +48,7 @@ import {
   isKenyanPublicHoliday,
   calculateKenyanWorkingDays
 } from '../utils/kenyaHolidays';
+import { formatDate, formatDateRange, formatDays } from '../utils/dateFormat';
 
 export const LeavePortalPage: React.FC = () => {
   const { user, hasAnyRole } = useAuth();
@@ -190,6 +191,26 @@ export const LeavePortalPage: React.FC = () => {
   // Feedback notifications
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
+  // Header Actions dropdown state
+  const [isActionsMenuOpen, setIsActionsMenuOpen] = useState(false);
+  const actionsMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const handleOutside = (e: MouseEvent) => {
+      if (actionsMenuRef.current && !actionsMenuRef.current.contains(e.target as Node)) {
+        setIsActionsMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, []);
+
+  // Rejection dialog state (replaces window.prompt with required reason)
+  const [rejectModalTarget, setRejectModalTarget] = useState<LeaveRequest | null>(null);
+  const [rejectReason, setRejectReason] = useState('');
+  const [rejectError, setRejectError] = useState<string | null>(null);
+  const [isRejectingRequest, setIsRejectingRequest] = useState(false);
+
   // Table filters & active tab
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'PENDING' | 'APPROVED' | 'REJECTED'>('ALL');
@@ -218,8 +239,9 @@ export const LeavePortalPage: React.FC = () => {
       if (typesData.length > 0 && !applyForm.leaveTypeId) {
         setApplyForm((prev) => ({ ...prev, leaveTypeId: typesData[0].id }));
       }
-      if (typesData.length > 0 && !encashmentForm.leaveTypeId) {
-        setEncashmentForm((prev) => ({ ...prev, leaveTypeId: typesData[0].id }));
+      const encashableTypes = typesData.filter((t) => t.isEncashable || t.code?.toUpperCase() === 'ANNUAL');
+      if (encashableTypes.length > 0 && !encashmentForm.leaveTypeId) {
+        setEncashmentForm((prev) => ({ ...prev, leaveTypeId: encashableTypes[0].id }));
       }
 
       // If user has manager or admin privileges, fetch approvals and team activity
@@ -706,25 +728,51 @@ export const LeavePortalPage: React.FC = () => {
   };
 
   // Manager Approve / Reject actions
-  const handleManagerDecision = async (requestId: string, decision: 'APPROVE' | 'REJECT') => {
-    const reasonPrompt = decision === 'REJECT' ? window.prompt('Optional reason for rejection:') : undefined;
-    if (decision === 'REJECT' && reasonPrompt === null) return; // User cancelled prompt
-
+  const handleApproveRequest = async (requestId: string) => {
     try {
-      if (decision === 'APPROVE') {
-        await leaveApi.approveRequest(requestId, 'Approved by manager');
-      } else {
-        await leaveApi.rejectRequest(requestId, reasonPrompt || 'Rejected by manager');
-      }
-
+      await leaveApi.approveRequest(requestId, 'Approved by manager');
       setFeedback({
         type: 'success',
-        message: `Leave request successfully ${decision === 'APPROVE' ? 'approved' : 'rejected'}.`,
+        message: 'Leave request successfully approved.',
       });
       await loadData();
     } catch (err: any) {
-      const msg = err.response?.data?.message || `Failed to ${decision.toLowerCase()} request.`;
+      const msg = err.response?.data?.message || 'Failed to approve request.';
       setFeedback({ type: 'error', message: msg });
+    }
+  };
+
+  const handleOpenRejectModal = (req: LeaveRequest) => {
+    setRejectModalTarget(req);
+    setRejectReason('');
+    setRejectError(null);
+  };
+
+  const handleConfirmRejectModal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!rejectModalTarget) return;
+    const trimmed = rejectReason.trim();
+    if (!trimmed) {
+      setRejectError('A rejection reason is required.');
+      return;
+    }
+
+    setIsRejectingRequest(true);
+    setRejectError(null);
+    try {
+      await leaveApi.rejectRequest(rejectModalTarget.id, trimmed);
+      setFeedback({
+        type: 'success',
+        message: 'Leave request successfully rejected.',
+      });
+      setRejectModalTarget(null);
+      setRejectReason('');
+      await loadData();
+    } catch (err: any) {
+      const msg = err.response?.data?.message || 'Failed to reject request.';
+      setRejectError(msg);
+    } finally {
+      setIsRejectingRequest(false);
     }
   };
 
@@ -775,15 +823,42 @@ export const LeavePortalPage: React.FC = () => {
     });
   }, [myEncashments, searchQuery, statusFilter]);
 
-  // Overall totals calculation
-  const totalAvailableAcrossTypes = useMemo(() => {
-    const list = Array.isArray(balances) ? balances : [];
-    return list.reduce((sum, b) => sum + (Number(b.availableDays) || 0), 0);
+  // Order leave balances with Annual Leave first (never sum incompatible statutory categories)
+  const orderedBalances = useMemo(() => {
+    const priorityMap: Record<string, number> = {
+      ANNUAL: 0,
+      SICK: 1,
+      COMPASSIONATE: 2,
+      MATERNITY: 3,
+      PATERNITY: 4,
+    };
+    const list = Array.isArray(balances) ? [...balances] : [];
+    return list.sort((a, b) => {
+      const codeA = (a.leaveTypeCode || '').toUpperCase();
+      const codeB = (b.leaveTypeCode || '').toUpperCase();
+      const rankA = priorityMap[codeA] ?? (a.leaveTypeName?.toLowerCase().includes('annual') ? 0 : 99);
+      const rankB = priorityMap[codeB] ?? (b.leaveTypeName?.toLowerCase().includes('annual') ? 0 : 99);
+      if (rankA !== rankB) return rankA - rankB;
+      return (a.leaveTypeName || '').localeCompare(b.leaveTypeName || '');
+    });
   }, [balances]);
 
-  const totalUsedAcrossTypes = useMemo(() => {
-    return balances.reduce((sum, b) => sum + (Number(b.usedDays) || 0), 0);
-  }, [balances]);
+  const orderedLeaveTypes = useMemo(() => {
+    const priorityMap: Record<string, number> = {
+      ANNUAL: 0,
+      SICK: 1,
+      COMPASSIONATE: 2,
+      MATERNITY: 3,
+      PATERNITY: 4,
+    };
+    const list = Array.isArray(leaveTypes) ? [...leaveTypes] : [];
+    return list.sort((a, b) => {
+      const rankA = priorityMap[(a.code || '').toUpperCase()] ?? 99;
+      const rankB = priorityMap[(b.code || '').toUpperCase()] ?? 99;
+      if (rankA !== rankB) return rankA - rankB;
+      return (a.name || '').localeCompare(b.name || '');
+    });
+  }, [leaveTypes]);
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto pb-12">
@@ -805,8 +880,10 @@ export const LeavePortalPage: React.FC = () => {
             <span className="text-xs font-semibold">{feedback.message}</span>
           </div>
           <button
+            type="button"
             onClick={() => setFeedback(null)}
-            className="text-xs font-bold text-slate-400 hover:text-slate-700 ml-4"
+            aria-label="Dismiss notification"
+            className="text-xs font-bold text-slate-400 hover:text-slate-700 ml-4 p-1 rounded cursor-pointer"
           >
             ✕
           </button>
@@ -823,11 +900,11 @@ export const LeavePortalPage: React.FC = () => {
               {user ? `${user.firstName?.[0] || ''}${user.lastName?.[0] || ''}`.toUpperCase() : 'EM'}
             </div>
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-lg font-bold text-[#0d2836]">
                   {user?.fullName || 'Authenticated Employee'}
                 </h2>
-                <span className="rounded-md bg-[#e3f4f1] px-2 py-0.5 text-[11px] font-bold text-[#0e4a5c] border border-teal-200/80">
+                <span className="rounded-md bg-[#e3f4f1] px-2 py-0.5 text-xs font-bold text-[#0e4a5c] border border-teal-200/80">
                   {user?.employeeCode || 'EMP-2026'}
                 </span>
               </div>
@@ -850,53 +927,12 @@ export const LeavePortalPage: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={() => loadData()}
-              disabled={isLoading}
-              className="inline-flex items-center gap-2 rounded-xl border border-teal-200 bg-white hover:bg-[#f0f9f8] px-3.5 py-2.5 text-xs font-bold text-slate-800 shadow-2xs transition disabled:opacity-60 cursor-pointer"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 text-[#0e4a5c] ${isLoading ? 'animate-spin' : ''}`} />
-              <span>{isLoading ? 'Refreshing...' : 'Refresh'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleExportMyIcs}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-teal-200 bg-white hover:bg-teal-50 px-3 py-2 text-xs font-semibold text-[#0e4a5c] shadow-2xs transition cursor-pointer"
-              title="Download iCal feed to sync with Google Calendar or Outlook"
-            >
-              <CalendarDays className="h-3.5 w-3.5" />
-              <span>Export (.ics)</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleOpenCapacityModal}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-teal-200 bg-white hover:bg-teal-50 px-3 py-2 text-xs font-semibold text-[#0e4a5c] shadow-2xs transition cursor-pointer"
-              title="View 30-day team staffing capacity and absence forecast"
-            >
-              <Users className="h-3.5 w-3.5" />
-              <span>Team Capacity</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setIsCompOffModalOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-teal-200 bg-white hover:bg-teal-50 px-3 py-2 text-xs font-semibold text-[#0e4a5c] shadow-2xs transition cursor-pointer"
-            >
-              <span>Claim Comp-Off</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setIsEncashmentModalOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-teal-200 bg-white hover:bg-teal-50 px-3 py-2 text-xs font-semibold text-[#0e4a5c] shadow-2xs transition cursor-pointer"
-            >
-              <span>Request Encashment</span>
-            </button>
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
             <button
               type="button"
               onClick={() => {
                 setApplyForm({
-                  leaveTypeId: leaveTypes[0]?.id || '',
+                  leaveTypeId: orderedLeaveTypes[0]?.id || leaveTypes[0]?.id || '',
                   startDate: '',
                   endDate: '',
                   reason: '',
@@ -917,6 +953,88 @@ export const LeavePortalPage: React.FC = () => {
               <Plus className="h-4 w-4" />
               <span>Apply for Leave</span>
             </button>
+
+            <div className="relative" ref={actionsMenuRef}>
+              <button
+                type="button"
+                onClick={() => setIsActionsMenuOpen(!isActionsMenuOpen)}
+                aria-expanded={isActionsMenuOpen}
+                aria-haspopup="menu"
+                aria-label="More leave actions"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-teal-200 bg-white hover:bg-[#f0f9f8] px-3.5 py-2.5 text-xs font-bold text-[#0e4a5c] shadow-2xs transition cursor-pointer"
+              >
+                <span>Actions</span>
+                <ChevronDown className="h-3.5 w-3.5" />
+              </button>
+
+              {isActionsMenuOpen && (
+                <div
+                  role="menu"
+                  className="absolute right-0 mt-2 w-56 max-w-[calc(100vw-2rem)] rounded-2xl border border-teal-100 bg-white p-1.5 shadow-xl z-40"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setIsActionsMenuOpen(false);
+                      setIsCompOffModalOpen(true);
+                    }}
+                    className="w-full text-left px-3 py-2 rounded-xl text-xs font-semibold text-slate-700 hover:bg-[#f0f9f8] hover:text-[#0e4a5c] transition cursor-pointer"
+                  >
+                    Claim Comp-Off
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setIsActionsMenuOpen(false);
+                      setIsEncashmentModalOpen(true);
+                    }}
+                    className="w-full text-left px-3 py-2 rounded-xl text-xs font-semibold text-slate-700 hover:bg-[#f0f9f8] hover:text-[#0e4a5c] transition cursor-pointer"
+                  >
+                    Request Encashment
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setIsActionsMenuOpen(false);
+                      handleOpenCapacityModal();
+                    }}
+                    className="w-full text-left px-3 py-2 rounded-xl text-xs font-semibold text-slate-700 hover:bg-[#f0f9f8] hover:text-[#0e4a5c] transition flex items-center gap-2 cursor-pointer"
+                  >
+                    <Users className="h-3.5 w-3.5 text-[#0e4a5c]" />
+                    <span>Team Capacity Heatmap</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setIsActionsMenuOpen(false);
+                      handleExportMyIcs();
+                    }}
+                    className="w-full text-left px-3 py-2 rounded-xl text-xs font-semibold text-slate-700 hover:bg-[#f0f9f8] hover:text-[#0e4a5c] transition flex items-center gap-2 cursor-pointer"
+                  >
+                    <CalendarDays className="h-3.5 w-3.5 text-[#0e4a5c]" />
+                    <span>Export Calendar (.ics)</span>
+                  </button>
+                  <div className="my-1 border-t border-teal-50" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setIsActionsMenuOpen(false);
+                      loadData();
+                    }}
+                    disabled={isLoading}
+                    className="w-full text-left px-3 py-2 rounded-xl text-xs font-semibold text-slate-700 hover:bg-[#f0f9f8] hover:text-[#0e4a5c] transition flex items-center gap-2 disabled:opacity-60 cursor-pointer"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 text-[#0e4a5c] ${isLoading ? 'animate-spin' : ''}`} />
+                    <span>{isLoading ? 'Refreshing...' : 'Refresh Balances'}</span>
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         </div>
       </div>
@@ -925,38 +1043,32 @@ export const LeavePortalPage: React.FC = () => {
           SECTION 2: ALL LEAVE TYPES & LIVE BALANCES GRID
          ========================================================================= */}
       <div>
-        <div className="flex items-center justify-between mb-3 px-1">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-3 px-1">
           <div>
             <h3 className="text-sm font-bold text-[#0d2836]">
               Leave Entitlements &amp; Balances ({currentYear})
             </h3>
             <p className="text-xs text-slate-500">
-              Your real-time statutory allocations and remaining available working days.
+              Your real-time statutory allocations and remaining available working days by leave category.
             </p>
-          </div>
-          <div className="text-right">
-            <span className="text-xs text-slate-500 block">Total Available</span>
-            <span className="text-base font-bold text-[#0e4a5c]">
-              {totalAvailableAcrossTypes} Days
-            </span>
           </div>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           {isLoading ? (
             <CardSkeleton count={4} />
-          ) : balances.length === 0 ? (
-            <div className="col-span-4 bg-white rounded-2xl p-6 text-center border border-teal-100 text-xs text-slate-500">
+          ) : orderedBalances.length === 0 ? (
+            <div className="col-span-full bg-white rounded-2xl p-6 text-center border border-teal-100 text-xs text-slate-500">
               No leave balance records found for year {currentYear}. Please contact your HR administrator.
             </div>
           ) : (
-            balances.map((balance) => {
+            orderedBalances.map((balance) => {
               const entitled = Number(balance.entitledDays) || 0;
               const used = Number(balance.usedDays) || 0;
               const pending = Number(balance.pendingDays) || 0;
               const available = Number(balance.availableDays) || 0;
               const carried = Number(balance.carriedOverDays) || 0;
-              const totalQuota = entitled + carried;
+              const totalQuota = entitled + carried + (Number(balance.compOffDays) || 0);
               const percentageUsed = totalQuota > 0 ? Math.min(100, Math.round((used / totalQuota) * 100)) : 0;
 
               return (
@@ -965,11 +1077,11 @@ export const LeavePortalPage: React.FC = () => {
                   className="bg-white rounded-2xl p-5 border border-teal-100 shadow-2xs flex flex-col justify-between transition-all hover:border-teal-200"
                 >
                   <div>
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-bold text-[#0d2836] truncate">
                         {balance.leaveTypeName}
                       </span>
-                      <span className="text-[10px] font-mono font-bold text-[#0e4a5c] bg-[#e3f4f1] px-1.5 py-0.5 rounded">
+                      <span className="text-xs font-mono font-bold text-[#0e4a5c] bg-[#e3f4f1] px-1.5 py-0.5 rounded shrink-0">
                         {balance.leaveTypeCode}
                       </span>
                     </div>
@@ -978,14 +1090,16 @@ export const LeavePortalPage: React.FC = () => {
                       <span className="text-3xl font-extrabold text-[#0e4a5c]">
                         {available}
                       </span>
-                      <span className="text-xs font-medium text-slate-500">Days Available</span>
+                      <span className="text-xs font-medium text-slate-500">
+                        {available === 1 ? 'Day Available' : 'Days Available'}
+                      </span>
                     </div>
 
                     {/* Usage Progress Bar */}
                     <div className="mt-2.5">
-                      <div className="flex justify-between text-[10px] text-slate-500 mb-1">
-                        <span>Used: {used} d</span>
-                        <span>Quota: {totalQuota} d</span>
+                      <div className="flex justify-between text-xs text-slate-500 mb-1">
+                        <span>Used: {used}d</span>
+                        <span>Quota: {totalQuota}d</span>
                       </div>
                       <div className="h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
                         <div
@@ -996,10 +1110,10 @@ export const LeavePortalPage: React.FC = () => {
                     </div>
                   </div>
 
-                  <div className="mt-4 pt-3 border-t border-teal-50 flex items-center justify-between text-[11px]">
+                  <div className="mt-4 pt-3 border-t border-teal-50 flex items-center justify-between text-xs">
                     <div className="text-slate-500">
                       <span>Pending: </span>
-                      <strong className="text-amber-700">{pending} d</strong>
+                      <strong className="text-amber-700">{pending}d</strong>
                     </div>
                     <button
                       type="button"
@@ -1023,7 +1137,7 @@ export const LeavePortalPage: React.FC = () => {
                       }}
                       className="text-xs font-bold text-[#0e4a5c] hover:text-[#083543] hover:underline cursor-pointer"
                     >
-                      Apply &rarr;
+                      Apply →
                     </button>
                   </div>
                 </div>
@@ -1046,7 +1160,7 @@ export const LeavePortalPage: React.FC = () => {
               <h3 className="text-sm font-bold text-[#0d2836]">
                 Leave Calendar
               </h3>
-              <p className="text-[11px] text-slate-500">
+              <p className="text-xs text-slate-500">
                 Choose leave days or click any day to add bookmarks and notes.
               </p>
             </div>
@@ -1064,14 +1178,16 @@ export const LeavePortalPage: React.FC = () => {
             <button
               type="button"
               onClick={handlePrevMonth}
-              className="p-1 rounded-lg border border-teal-200 text-slate-600 hover:bg-[#f0f9f8] hover:text-[#0d2836]"
+              className="p-1.5 rounded-lg border border-teal-200 text-slate-600 hover:bg-[#f0f9f8] hover:text-[#0d2836]"
               title="Previous Month"
+              aria-label="Previous Month"
             >
               <ChevronLeft className="h-4 w-4" />
             </button>
 
             {/* Month Dropdown */}
             <select
+              aria-label="Select Month"
               value={currentMonthIndex}
               onChange={(e) => setCurrentMonthIndex(Number(e.target.value))}
               className="rounded-lg border border-teal-200 bg-white px-2 py-1 text-xs font-bold text-[#0d2836] focus:border-[#0e4a5c] focus:outline-none"
@@ -1085,6 +1201,7 @@ export const LeavePortalPage: React.FC = () => {
 
             {/* Year Dropdown */}
             <select
+              aria-label="Select Year"
               value={currentYear}
               onChange={(e) => setCurrentYear(Number(e.target.value))}
               className="rounded-lg border border-teal-200 bg-white px-2 py-1 text-xs font-bold text-[#0d2836] focus:border-[#0e4a5c] focus:outline-none"
@@ -1099,8 +1216,9 @@ export const LeavePortalPage: React.FC = () => {
             <button
               type="button"
               onClick={handleNextMonth}
-              className="p-1 rounded-lg border border-teal-200 text-slate-600 hover:bg-[#f0f9f8] hover:text-[#0d2836]"
+              className="p-1.5 rounded-lg border border-teal-200 text-slate-600 hover:bg-[#f0f9f8] hover:text-[#0d2836]"
               title="Next Month"
+              aria-label="Next Month"
             >
               <ChevronRight className="h-4 w-4" />
             </button>
@@ -1111,22 +1229,22 @@ export const LeavePortalPage: React.FC = () => {
         {calendarSelectedStart && (
           <div className="mt-3 rounded-xl bg-[#e3f4f1] border border-teal-200 p-2.5 sm:p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
             <div>
-              <div className="flex items-center gap-2 font-bold text-[#0e4a5c]">
+              <div className="flex flex-wrap items-center gap-2 font-bold text-[#0e4a5c]">
                 <Clock className="h-3.5 w-3.5" />
                 <span>Selected Range:</span>
                 <span className="bg-white px-2 py-0.5 rounded border border-teal-200 text-[#0d2836]">
-                  {calendarSelectedStart} {calendarSelectedEnd && calendarSelectedEnd !== calendarSelectedStart ? `to ${calendarSelectedEnd}` : ''}
+                  {formatDateRange(calendarSelectedStart, calendarSelectedEnd)}
                 </span>
                 <span className="font-bold text-[#0d2836]">
-                  ({calendarWorkingDaysSelected} working day{calendarWorkingDaysSelected !== 1 ? 's' : ''})
+                  ({calendarWorkingDaysSelected} working {calendarWorkingDaysSelected === 1 ? 'day' : 'days'})
                 </span>
               </div>
-              <p className="text-[10px] text-[#155b6e] mt-0.5">
+              <p className="text-xs text-[#155b6e] mt-0.5">
                 Statutory calculation: Weekends and public holidays are automatically excluded.
               </p>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => openNoteModal(calendarSelectedStart)}
@@ -1155,8 +1273,8 @@ export const LeavePortalPage: React.FC = () => {
         )}
 
         {/* Calendar Color Legend */}
-        <div className="mt-3 mb-1 flex flex-wrap items-center gap-3.5 sm:gap-5 text-[11px] bg-[#f8fbfb] p-2.5 rounded-xl border border-teal-100">
-          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Legend:</span>
+        <div className="mt-3 mb-1 flex flex-wrap items-center gap-3.5 sm:gap-5 text-xs bg-[#f8fbfb] p-2.5 rounded-xl border border-teal-100">
+          <span className="text-xs font-bold uppercase tracking-wider text-slate-500">Legend:</span>
           <div className="flex items-center gap-1.5">
             <span className="h-2.5 w-2.5 rounded-full bg-rose-500" />
             <span className="font-semibold text-slate-700">Public Holiday</span>
@@ -1180,7 +1298,7 @@ export const LeavePortalPage: React.FC = () => {
         </div>
 
         {/* Days of Week Headers */}
-        <div className="mt-2.5 grid grid-cols-7 text-center text-[11px] font-bold text-slate-400 py-1 border-b border-teal-50">
+        <div className="mt-2.5 grid grid-cols-7 text-center text-xs font-bold text-slate-400 py-1 border-b border-teal-50">
           <span className="text-rose-500">Sun</span>
           <span>Mon</span>
           <span>Tue</span>
@@ -1205,9 +1323,9 @@ export const LeavePortalPage: React.FC = () => {
               <div
                 key={`${dayItem.dateStr}-${index}`}
                 onClick={() => handleCalendarDayClick(dayItem.dateStr)}
-                className={`min-h-[46px] sm:min-h-[50px] p-1 rounded-lg border text-left cursor-pointer transition-all flex flex-col justify-between relative group ${
+                className={`min-h-[48px] sm:min-h-[54px] p-1 rounded-lg border text-left cursor-pointer transition-all flex flex-col justify-between relative group ${
                   !dayItem.isCurrentMonth
-                    ? 'bg-slate-50/50 border-transparent text-slate-300 opacity-60'
+                    ? 'bg-slate-50/70 dark:bg-[#0c161c]/70 border-transparent text-slate-400 dark:text-slate-600 opacity-60'
                     : isSelectedStart || isSelectedEnd
                     ? 'bg-[#0e4a5c] border-[#0e4a5c] text-white shadow-xs'
                     : isInSelectedRange
@@ -1230,7 +1348,7 @@ export const LeavePortalPage: React.FC = () => {
               >
                 <div className="flex items-center justify-between">
                   <span
-                    className={`inline-flex h-5 w-5 items-center justify-center rounded-full text-[11px] font-bold ${
+                    className={`inline-flex h-5 w-5 items-center justify-center rounded-full text-xs font-bold ${
                       dayItem.isToday
                         ? isSelectedStart || isSelectedEnd
                           ? 'bg-white text-[#0e4a5c]'
@@ -1238,8 +1356,8 @@ export const LeavePortalPage: React.FC = () => {
                         : isSelectedStart || isSelectedEnd
                         ? 'text-white'
                         : dayItem.isWeekend
-                        ? 'text-slate-400'
-                        : 'text-slate-700'
+                        ? 'text-slate-400 dark:text-slate-500'
+                        : 'text-slate-700 dark:text-slate-200'
                     }`}
                   >
                     {dayItem.dayNumber}
@@ -1269,8 +1387,9 @@ export const LeavePortalPage: React.FC = () => {
                         e.stopPropagation();
                         openNoteModal(dayItem.dateStr);
                       }}
-                      className="opacity-0 group-hover:opacity-100 p-0.5 rounded text-slate-400 hover:text-[#0e4a5c] transition-opacity"
-                      title="Add / Edit Note & Bookmark"
+                      className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-0.5 rounded text-slate-400 hover:text-[#0e4a5c] transition-opacity"
+                      title="Add or edit note and bookmark"
+                      aria-label={`Add or edit note for ${dayItem.dateStr}`}
                     >
                       <Bookmark className="h-2.5 w-2.5" />
                     </button>
@@ -1281,7 +1400,7 @@ export const LeavePortalPage: React.FC = () => {
                 <div className="leading-none overflow-hidden">
                   {dayItem.holidayInfo.isHoliday ? (
                     <p
-                      className={`text-[9px] font-bold leading-tight truncate ${
+                      className={`text-xs font-medium leading-tight truncate ${
                         isSelectedStart || isSelectedEnd ? 'text-white/90' : 'text-rose-700'
                       }`}
                       title={dayItem.holidayInfo.holidayName}
@@ -1290,15 +1409,15 @@ export const LeavePortalPage: React.FC = () => {
                     </p>
                   ) : dayItem.annotation?.note ? (
                     <p
-                      className="text-[9px] truncate text-slate-500 italic leading-tight"
+                      className="text-xs truncate text-slate-500 italic leading-tight"
                       title={dayItem.annotation.note}
                     >
                       {dayItem.annotation.note}
                     </p>
                   ) : dayItem.hasApprovedLeave ? (
-                    <p className="text-[9px] font-semibold text-emerald-700 leading-tight">Leave</p>
+                    <p className="text-xs font-semibold text-emerald-700 leading-tight truncate">Leave</p>
                   ) : dayItem.hasPendingLeave ? (
-                    <p className="text-[9px] font-semibold text-amber-700 leading-tight">Pending</p>
+                    <p className="text-xs font-semibold text-amber-700 leading-tight truncate">Pending</p>
                   ) : null}
                 </div>
               </div>
@@ -1307,7 +1426,7 @@ export const LeavePortalPage: React.FC = () => {
         </div>
 
         {/* Calendar Legend */}
-        <div className="mt-3 pt-2.5 border-t border-teal-50 flex flex-wrap items-center justify-between text-[11px] text-slate-500 gap-2.5">
+        <div className="mt-3 pt-2.5 border-t border-teal-50 flex flex-wrap items-center justify-between text-xs text-slate-500 gap-2.5">
           <div className="flex flex-wrap items-center gap-3 sm:gap-4">
             <div className="flex items-center gap-1.5">
               <span className="h-2.5 w-2.5 rounded-full bg-rose-500" />
@@ -1330,8 +1449,8 @@ export const LeavePortalPage: React.FC = () => {
               <span>Bookmark / Note</span>
             </div>
           </div>
-          <div className="text-[10px] text-teal-800 font-medium">
-            &bull; Weekends &amp; holidays automatically excluded from working leave days.
+          <div className="text-xs text-teal-800 font-medium">
+            · Weekends &amp; holidays automatically excluded from working leave days.
           </div>
         </div>
       </div>
@@ -1425,12 +1544,12 @@ export const LeavePortalPage: React.FC = () => {
          ========================================================================= */}
       <div className="bg-white rounded-2xl border border-teal-100 shadow-2xs overflow-hidden">
         {/* Tab navigation for requests */}
-        <div className="p-4 border-b border-teal-50 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-[#fafcfb]">
-          <div className="flex items-center gap-2">
+        <div className="p-4 border-b border-teal-50 flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-[#fafcfb]">
+          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
             <button
               type="button"
               onClick={() => setActiveTab('MY_REQUESTS')}
-              className={`px-3.5 py-1.5 text-xs font-bold rounded-xl transition ${
+              className={`px-3 py-1.5 text-xs font-bold rounded-xl transition ${
                 activeTab === 'MY_REQUESTS'
                   ? 'bg-[#0e4a5c] text-white shadow-2xs'
                   : 'text-slate-600 hover:text-[#0d2836] hover:bg-slate-100'
@@ -1443,7 +1562,7 @@ export const LeavePortalPage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setActiveTab('APPROVALS')}
-                className={`flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold rounded-xl transition ${
+                className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-xl transition ${
                   activeTab === 'APPROVALS'
                     ? 'bg-[#0e4a5c] text-white shadow-2xs'
                     : 'text-slate-600 hover:text-[#0d2836] hover:bg-slate-100'
@@ -1451,7 +1570,7 @@ export const LeavePortalPage: React.FC = () => {
               >
                 <span>Pending Approvals</span>
                 {pendingApprovals.length > 0 && (
-                  <span className="rounded-full bg-amber-500 px-1.5 py-0.2 text-[10px] text-white font-bold">
+                  <span className="rounded-full bg-amber-500 px-1.5 py-0.5 text-xs text-white font-bold leading-none">
                     {pendingApprovals.length}
                   </span>
                 )}
@@ -1462,7 +1581,7 @@ export const LeavePortalPage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setActiveTab('ALL_ACTIVITY')}
-                className={`px-3.5 py-1.5 text-xs font-bold rounded-xl transition ${
+                className={`px-3 py-1.5 text-xs font-bold rounded-xl transition ${
                   activeTab === 'ALL_ACTIVITY'
                     ? 'bg-[#0e4a5c] text-white shadow-2xs'
                     : 'text-slate-600 hover:text-[#0d2836] hover:bg-slate-100'
@@ -1475,7 +1594,7 @@ export const LeavePortalPage: React.FC = () => {
             <button
               type="button"
               onClick={() => setActiveTab('COMP_OFF')}
-              className={`flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold rounded-xl transition ${
+              className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-xl transition ${
                 activeTab === 'COMP_OFF'
                   ? 'bg-[#0e4a5c] text-white shadow-2xs'
                   : 'text-slate-600 hover:text-[#0d2836] hover:bg-slate-100'
@@ -1487,7 +1606,7 @@ export const LeavePortalPage: React.FC = () => {
             <button
               type="button"
               onClick={() => setActiveTab('ENCASHMENT')}
-              className={`flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold rounded-xl transition ${
+              className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-xl transition ${
                 activeTab === 'ENCASHMENT'
                   ? 'bg-[#0e4a5c] text-white shadow-2xs'
                   : 'text-slate-600 hover:text-[#0d2836] hover:bg-slate-100'
@@ -1498,19 +1617,21 @@ export const LeavePortalPage: React.FC = () => {
           </div>
 
           {/* Search & Filter Controls */}
-          <div className="flex items-center gap-2.5">
-            <div className="relative">
+          <div className="flex flex-wrap items-center gap-2.5 w-full lg:w-auto">
+            <div className="relative flex-1 sm:flex-initial min-w-0">
               <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-400" />
               <input
                 type="text"
+                aria-label="Search leave requests"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Search requests..."
-                className="w-44 sm:w-56 rounded-xl border border-teal-200/80 bg-white py-1.5 pl-8 pr-3 text-xs text-slate-800 focus:border-[#0e4a5c] focus:outline-none focus:ring-1 focus:ring-[#0e4a5c]"
+                className="w-full sm:w-56 rounded-xl border border-teal-200/80 bg-white py-1.5 pl-8 pr-3 text-xs text-slate-800 focus:border-[#0e4a5c] focus:outline-none focus:ring-1 focus:ring-[#0e4a5c]"
               />
             </div>
 
             <select
+              aria-label="Filter requests by status"
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value as any)}
               className="rounded-xl border border-teal-200/80 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 focus:border-[#0e4a5c] focus:outline-none"
@@ -1526,10 +1647,10 @@ export const LeavePortalPage: React.FC = () => {
         {/* Content Table by Active Tab */}
         {activeTab === 'COMP_OFF' ? (
           <div className="overflow-x-auto">
-            <div className="p-4 bg-[#f8faf9] border-b border-teal-50 flex items-center justify-between">
+            <div className="p-4 bg-[#f8faf9] border-b border-teal-50 flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h4 className="text-xs font-bold text-[#0d2836]">Compensatory Off (Comp-Off / TOIL) Claims</h4>
-                <p className="text-[11px] text-slate-500">Track and submit compensatory days earned for extra work or weekend duty.</p>
+                <p className="text-xs text-slate-500">Track and submit compensatory days earned for extra work or weekend duty.</p>
               </div>
               <button
                 type="button"
@@ -1542,7 +1663,7 @@ export const LeavePortalPage: React.FC = () => {
             </div>
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="border-b border-teal-50 bg-[#f8faf9] text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+                <tr className="border-b border-teal-50 bg-[#f8faf9] text-xs font-bold text-slate-500 uppercase tracking-wider">
                   <th className="py-3 px-4">Date Worked</th>
                   <th className="py-3 px-4">Days Earned</th>
                   <th className="py-3 px-4">Reason / Assignment</th>
@@ -1568,10 +1689,10 @@ export const LeavePortalPage: React.FC = () => {
                   displayedCompOffs.map((item) => (
                     <tr key={item.id} className="hover:bg-[#f6faf8] transition-colors">
                       <td className="py-3.5 px-4 font-bold text-[#0d2836]">
-                        {item.workedDate}
+                        {formatDate(item.workedDate)}
                       </td>
                       <td className="py-3.5 px-4 font-bold text-[#0e4a5c]">
-                        {item.daysEarned} day{item.daysEarned !== 1 ? 's' : ''}
+                        {formatDays(item.daysEarned)}
                       </td>
                       <td className="py-3.5 px-4 text-slate-600 max-w-sm truncate" title={item.reason}>
                         {item.reason}
@@ -1582,13 +1703,13 @@ export const LeavePortalPage: React.FC = () => {
                       <td className="py-3.5 px-4 text-slate-700">
                         {item.approverName || <span className="text-slate-400 italic">Pending review</span>}
                         {item.comments && (
-                          <span className="block text-[10px] text-slate-500 truncate italic">
+                          <span className="block text-xs text-slate-500 truncate italic">
                             &ldquo;{item.comments}&rdquo;
                           </span>
                         )}
                       </td>
-                      <td className="py-3.5 px-4 text-right text-slate-400 text-[11px]">
-                        {item.createdAt ? new Date(item.createdAt).toLocaleDateString() : '-'}
+                      <td className="py-3.5 px-4 text-right text-slate-400 text-xs">
+                        {formatDate(item.createdAt, '-')}
                       </td>
                     </tr>
                   ))
@@ -1598,10 +1719,10 @@ export const LeavePortalPage: React.FC = () => {
           </div>
         ) : activeTab === 'ENCASHMENT' ? (
           <div className="overflow-x-auto">
-            <div className="p-4 bg-[#f8faf9] border-b border-teal-50 flex items-center justify-between">
+            <div className="p-4 bg-[#f8faf9] border-b border-teal-50 flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h4 className="text-xs font-bold text-[#0d2836]">Leave Encashment Requests</h4>
-                <p className="text-[11px] text-slate-500">Submit requests to monetize unused statutory leave balances.</p>
+                <p className="text-xs text-slate-500">Submit requests to monetize unused annual leave balances.</p>
               </div>
               <button
                 type="button"
@@ -1614,7 +1735,7 @@ export const LeavePortalPage: React.FC = () => {
             </div>
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="border-b border-teal-50 bg-[#f8faf9] text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+                <tr className="border-b border-teal-50 bg-[#f8faf9] text-xs font-bold text-slate-500 uppercase tracking-wider">
                   <th className="py-3 px-4">Leave Type</th>
                   <th className="py-3 px-4">Days Requested</th>
                   <th className="py-3 px-4">Year</th>
@@ -1644,7 +1765,7 @@ export const LeavePortalPage: React.FC = () => {
                         {item.leaveTypeName}
                       </td>
                       <td className="py-3.5 px-4 font-bold text-[#0d2836]">
-                        {item.daysRequested} day{item.daysRequested !== 1 ? 's' : ''}
+                        {formatDays(item.daysRequested)}
                       </td>
                       <td className="py-3.5 px-4 font-medium text-slate-700">
                         {item.year}
@@ -1658,13 +1779,13 @@ export const LeavePortalPage: React.FC = () => {
                       <td className="py-3.5 px-4 text-slate-700">
                         {item.approvedByName || <span className="text-slate-400 italic">Pending HR review</span>}
                         {item.comments && (
-                          <span className="block text-[10px] text-slate-500 truncate italic">
+                          <span className="block text-xs text-slate-500 truncate italic">
                             &ldquo;{item.comments}&rdquo;
                           </span>
                         )}
                       </td>
-                      <td className="py-3.5 px-4 text-right text-slate-400 text-[11px]">
-                        {item.createdAt ? new Date(item.createdAt).toLocaleDateString() : '-'}
+                      <td className="py-3.5 px-4 text-right text-slate-400 text-xs">
+                        {formatDate(item.createdAt, '-')}
                       </td>
                     </tr>
                   ))
@@ -1676,7 +1797,7 @@ export const LeavePortalPage: React.FC = () => {
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="border-b border-teal-50 bg-[#f8faf9] text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+                <tr className="border-b border-teal-50 bg-[#f8faf9] text-xs font-bold text-slate-500 uppercase tracking-wider">
                   <th className="py-3 px-4">Employee</th>
                   <th className="py-3 px-4">Leave Type</th>
                   <th className="py-3 px-4">Period</th>
@@ -1709,7 +1830,7 @@ export const LeavePortalPage: React.FC = () => {
                             <p className="font-bold text-[#0d2836]">
                               {req.employeeName || user?.fullName || 'Employee'}
                             </p>
-                            <p className="text-[10px] text-slate-400">
+                            <p className="text-xs text-slate-400">
                               {req.employeeEmail || user?.email}
                             </p>
                           </div>
@@ -1721,14 +1842,14 @@ export const LeavePortalPage: React.FC = () => {
 
                         <td className="py-3.5 px-4 text-slate-700 whitespace-nowrap">
                           <div>
-                            <span>{req.startDate}{req.startDate !== req.endDate ? ` to ${req.endDate}` : ''}</span>
+                            <span>{formatDateRange(req.startDate, req.endDate)}</span>
                             {req.isHalfDay && (
-                              <span className="block text-[10px] font-semibold text-[#0e4a5c]">
+                              <span className="block text-xs font-semibold text-[#0e4a5c]">
                                 Half Day ({req.halfDayPeriod === 'AFTERNOON' ? 'Afternoon' : 'Morning'})
                               </span>
                             )}
                             {req.delegateName && (
-                              <span className="block text-[10px] text-slate-500">
+                              <span className="block text-xs text-slate-500">
                                 Backup: {req.delegateName}
                               </span>
                             )}
@@ -1736,21 +1857,20 @@ export const LeavePortalPage: React.FC = () => {
                         </td>
 
                         <td className="py-3.5 px-4 font-bold text-[#0d2836]">
-                          {req.totalDays} day{req.totalDays !== 1 ? 's' : ''}
+                          {formatDays(req.totalDays)}
                         </td>
 
                         <td className="py-3.5 px-4 text-slate-600 max-w-xs" title={req.reason}>
                           <p className="truncate">{req.reason}</p>
-                          {req.attachmentUrl && (
-                            <a
-                              href={req.attachmentUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1 text-[11px] text-[#0e4a5c] hover:underline font-bold mt-1"
+                          {req.attachmentUrl && req.attachmentUrl.startsWith('/api/leave/requests/attachments/') && (
+                            <button
+                              type="button"
+                              onClick={() => leaveApi.downloadAttachment(req.attachmentUrl!)}
+                              className="inline-flex items-center gap-1 text-xs text-[#0e4a5c] hover:underline font-bold mt-1 cursor-pointer"
                             >
                               <Paperclip className="h-3 w-3" />
                               <span>View Attachment</span>
-                            </a>
+                            </button>
                           )}
                         </td>
 
@@ -1784,21 +1904,21 @@ export const LeavePortalPage: React.FC = () => {
                               </button>
                             )}
 
-                            {/* If user is manager/admin and on pending approvals tab or viewing a pending request */}
+                            {/* If user is manager/admin and viewing another employee's pending request */}
                             {hasAnyRole(['LINE_MANAGER', 'HR_ADMIN']) && req.status === 'PENDING' && !isOwner && (
                               <>
                                 <button
                                   type="button"
-                                  onClick={() => handleManagerDecision(req.id, 'APPROVE')}
-                                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white px-2.5 py-1 text-xs font-bold transition shadow-xs"
+                                  onClick={() => handleApproveRequest(req.id)}
+                                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white px-2.5 py-1 text-xs font-bold transition shadow-xs cursor-pointer"
                                 >
                                   <Check className="h-3 w-3" />
                                   <span>Approve</span>
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => handleManagerDecision(req.id, 'REJECT')}
-                                  className="inline-flex items-center gap-1 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50 px-2.5 py-1 text-xs font-semibold transition"
+                                  onClick={() => handleOpenRejectModal(req)}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50 px-2.5 py-1 text-xs font-semibold transition cursor-pointer"
                                 >
                                   <X className="h-3 w-3" />
                                   <span>Reject</span>
@@ -1859,11 +1979,11 @@ export const LeavePortalPage: React.FC = () => {
                   <option value="">Myself ({user?.fullName || user?.email})</option>
                   {colleagues.map((c) => (
                     <option key={c.id} value={c.id}>
-                      {c.fullName || `${c.firstName} ${c.lastName}`} {c.employeeCode ? `[${c.employeeCode}] ` : ''}&mdash; {c.email} ({c.department?.name || 'Department'})
+                      {c.fullName}{c.jobTitle ? ` — ${c.jobTitle}` : ''}{c.department?.name ? ` (${c.department.name})` : ''}
                     </option>
                   ))}
                 </select>
-                <span className="text-[10px] text-slate-500 mt-0.5 block">
+                <span className="text-xs text-slate-500 mt-0.5 block">
                   Select an employee to submit a leave request on their behalf, or keep "Myself" for your own leave.
                 </span>
               </div>
@@ -1880,12 +2000,12 @@ export const LeavePortalPage: React.FC = () => {
                 className="w-full rounded-xl border border-teal-200/90 bg-white px-3 py-2 text-xs text-slate-800 focus:border-[#0e4a5c] focus:outline-none focus:ring-1 focus:ring-[#0e4a5c]"
                 required
               >
-                {leaveTypes.map((t) => {
+                {orderedLeaveTypes.map((t) => {
                   const bal = balances.find((b) => b.leaveTypeId === t.id);
                   const avail = bal ? Number(bal.availableDays) || 0 : 0;
                   return (
                     <option key={t.id} value={t.id}>
-                      {t.name} ({t.code}) &mdash; {avail} days available
+                      {t.name} ({t.code}) — {formatDays(avail)} available
                     </option>
                   );
                 })}
@@ -1913,7 +2033,7 @@ export const LeavePortalPage: React.FC = () => {
 
               {applyForm.isHalfDay && (
                 <div className="mt-2.5 pt-2 border-t border-teal-100 flex items-center gap-2">
-                  <span className="text-[11px] text-slate-600 font-medium">Session:</span>
+                  <span className="text-xs text-slate-600 font-medium">Session:</span>
                   <button
                     type="button"
                     onClick={() => setApplyForm({ ...applyForm, halfDayPeriod: 'MORNING' })}
@@ -1991,11 +2111,11 @@ export const LeavePortalPage: React.FC = () => {
                 <option value="">-- No delegate assigned --</option>
                 {colleagues.map((colleague) => (
                   <option key={colleague.id} value={colleague.id}>
-                    {colleague.fullName} ({colleague.jobTitle || colleague.roles?.join(', ') || colleague.email})
+                    {colleague.fullName} ({colleague.jobTitle || colleague.department?.name || 'Colleague'})
                   </option>
                 ))}
               </select>
-              <p className="text-[11px] text-slate-500 mt-1">
+              <p className="text-xs text-slate-500 mt-1">
                 While you are on approved leave, tickets assigned to you will automatically re-route to this colleague.
               </p>
             </div>
@@ -2006,16 +2126,16 @@ export const LeavePortalPage: React.FC = () => {
                 <div>
                   <span className="font-bold text-[#0d2836]">Working Days Requested: </span>
                   <span className="font-extrabold text-[#0e4a5c] text-sm">
-                    {requestedWorkingDays} day{requestedWorkingDays !== 1 ? 's' : ''}
+                    {formatDays(requestedWorkingDays)}
                   </span>
-                  <p className="text-[11px] text-[#155b6e] mt-0.5">
+                  <p className="text-xs text-[#155b6e] mt-0.5">
                     Excludes Kenyan statutory holidays &amp; weekends.
                   </p>
                 </div>
                 <div className="text-right">
-                  <span className="text-[10px] text-slate-500 block">Available Balance</span>
+                  <span className="text-xs text-slate-500 block">Available Balance</span>
                   <span className={`font-bold text-sm ${isInsufficient ? 'text-rose-600' : 'text-[#0e4a5c]'}`}>
-                    {availableDays} days
+                    {formatDays(availableDays)}
                   </span>
                 </div>
               </div>
@@ -2034,19 +2154,19 @@ export const LeavePortalPage: React.FC = () => {
                   <Users className="h-4 w-4 text-amber-700 shrink-0" />
                   <span>Department Team Coverage Alert ({departmentOverlap.length} colleague{departmentOverlap.length > 1 ? 's' : ''} away)</span>
                 </div>
-                <p className="text-[11px] text-amber-800 mb-2">
+                <p className="text-xs text-amber-800 mb-2">
                   The following members in your department have scheduled or pending leave during this window:
                 </p>
                 <div className="space-y-1.5 max-h-36 overflow-y-auto">
                   {departmentOverlap.map((item) => (
-                    <div key={item.requestId} className="flex items-center justify-between bg-white/80 px-2.5 py-1.5 rounded-lg border border-amber-100 text-[11px]">
+                    <div key={item.requestId} className="flex items-center justify-between gap-2 bg-white/80 px-2.5 py-1.5 rounded-lg border border-amber-100 text-xs">
                       <div>
                         <span className="font-bold text-slate-900">{item.employeeName}</span>
                         <span className="text-slate-500 ml-1.5 font-medium">({item.leaveTypeName})</span>
                       </div>
                       <div className="text-right">
-                        <span className="font-semibold text-amber-900">{item.startDate} &rarr; {item.endDate}</span>
-                        <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-bold">{item.status}</span>
+                        <span className="font-semibold text-amber-900">{formatDateRange(item.startDate, item.endDate)}</span>
+                        <span className="ml-1.5 text-xs px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-bold">{item.status}</span>
                       </div>
                     </div>
                   ))}
@@ -2071,11 +2191,12 @@ export const LeavePortalPage: React.FC = () => {
 
             {/* Attachment Upload (Step 1) */}
             <div>
-              <label className="block text-xs font-bold text-[#0d2836] mb-1">
-                Attachment / Medical Certificate / Supporting Document <span className="text-slate-400 font-normal">(Optional)</span>
+              <label htmlFor="leave-attachment-file" className="block text-xs font-bold text-[#0d2836] mb-1">
+                Attachment / Medical Certificate / Supporting Document <span className="text-slate-400 font-normal">(Required for Sick/Maternity)</span>
               </label>
               <div className="flex items-center gap-2">
                 <input
+                  id="leave-attachment-file"
                   type="file"
                   accept=".pdf,.png,.jpg,.jpeg,.doc,.docx"
                   onChange={handleAttachmentFileChange}
@@ -2084,12 +2205,12 @@ export const LeavePortalPage: React.FC = () => {
                 />
               </div>
               {isUploadingAttachment && (
-                <p className="text-[11px] text-[#0e4a5c] mt-1 font-medium flex items-center gap-1">
+                <p className="text-xs text-[#0e4a5c] mt-1 font-medium flex items-center gap-1">
                   <RefreshCw className="h-3 w-3 animate-spin" /> Uploading attachment...
                 </p>
               )}
               {applyForm.attachmentUrl && !isUploadingAttachment && (
-                <p className="text-[11px] text-emerald-700 mt-1 flex items-center gap-1 font-semibold">
+                <p className="text-xs text-emerald-700 mt-1 flex items-center gap-1 font-semibold">
                   <Check className="h-3.5 w-3.5" /> File attached and ready for submission
                 </p>
               )}
@@ -2102,10 +2223,11 @@ export const LeavePortalPage: React.FC = () => {
               </span>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
-                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                  <label htmlFor="leave-doc-type" className="block text-xs font-semibold text-slate-700 mb-1">
                     Document Type
                   </label>
                   <input
+                    id="leave-doc-type"
                     type="text"
                     value={applyForm.documentType}
                     onChange={(e) => setApplyForm({ ...applyForm, documentType: e.target.value })}
@@ -2114,10 +2236,11 @@ export const LeavePortalPage: React.FC = () => {
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                  <label htmlFor="leave-doc-number" className="block text-xs font-semibold text-slate-700 mb-1">
                     Document / Cert #
                   </label>
                   <input
+                    id="leave-doc-number"
                     type="text"
                     value={applyForm.documentNumber}
                     onChange={(e) => setApplyForm({ ...applyForm, documentNumber: e.target.value })}
@@ -2126,10 +2249,11 @@ export const LeavePortalPage: React.FC = () => {
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                  <label htmlFor="leave-doc-date" className="block text-xs font-semibold text-slate-700 mb-1">
                     Issue Date
                   </label>
                   <input
+                    id="leave-doc-date"
                     type="date"
                     value={applyForm.medicalCertIssueDate}
                     onChange={(e) => setApplyForm({ ...applyForm, medicalCertIssueDate: e.target.value })}
@@ -2189,33 +2313,33 @@ export const LeavePortalPage: React.FC = () => {
                 <h4 className="font-bold text-sm text-[#0d2836]">
                   {selectedLeaveDetail.employeeName || 'Employee'}
                 </h4>
-                <p className="text-slate-500 text-[11px]">{selectedLeaveDetail.employeeEmail}</p>
+                <p className="text-slate-500 text-xs">{selectedLeaveDetail.employeeEmail}</p>
               </div>
               <StatusBadge status={selectedLeaveDetail.status} />
             </div>
 
             <div className="grid grid-cols-2 gap-3 bg-[#f8faf9] p-3 rounded-xl border border-teal-50">
               <div>
-                <span className="text-slate-400 text-[10px] block">Leave Type</span>
+                <span className="text-slate-400 text-xs block">Leave Type</span>
                 <span className="font-bold text-[#0e4a5c]">
                   {selectedLeaveDetail.leaveTypeName || selectedLeaveDetail.leaveTypeCode}
                 </span>
               </div>
               <div>
-                <span className="text-slate-400 text-[10px] block">Total Working Days</span>
+                <span className="text-slate-400 text-xs block">Total Working Days</span>
                 <span className="font-bold text-[#0d2836]">
-                  {selectedLeaveDetail.totalDays} day{selectedLeaveDetail.totalDays !== 1 ? 's' : ''}
+                  {formatDays(selectedLeaveDetail.totalDays)}
                 </span>
               </div>
               <div>
-                <span className="text-slate-400 text-[10px] block">Period</span>
+                <span className="text-slate-400 text-xs block">Period</span>
                 <span className="font-semibold text-slate-800">
-                  {selectedLeaveDetail.startDate} &rarr; {selectedLeaveDetail.endDate}
+                  {formatDateRange(selectedLeaveDetail.startDate, selectedLeaveDetail.endDate)}
                   {selectedLeaveDetail.isHalfDay && ` (Half Day - ${selectedLeaveDetail.halfDayPeriod})`}
                 </span>
               </div>
               <div>
-                <span className="text-slate-400 text-[10px] block">Coverage Backup</span>
+                <span className="text-slate-400 text-xs block">Coverage Backup</span>
                 <span className="font-semibold text-slate-800">
                   {selectedLeaveDetail.delegateName || 'None assigned'}
                 </span>
@@ -2223,26 +2347,25 @@ export const LeavePortalPage: React.FC = () => {
             </div>
 
             <div>
-              <span className="text-slate-400 text-[10px] block">Reason / Justification</span>
+              <span className="text-slate-400 text-xs block">Reason / Justification</span>
               <p className="mt-1 text-slate-700 bg-white p-2.5 rounded-xl border border-teal-100">
                 {selectedLeaveDetail.reason}
               </p>
             </div>
 
-            {selectedLeaveDetail.attachmentUrl && (
+            {selectedLeaveDetail.attachmentUrl && selectedLeaveDetail.attachmentUrl.startsWith('/api/leave/requests/attachments/') && (
               <div className="flex items-center justify-between p-2.5 rounded-xl bg-[#e3f4f1]/50 border border-teal-200">
                 <div className="flex items-center gap-2">
                   <Paperclip className="h-4 w-4 text-[#0e4a5c]" />
                   <span className="font-semibold text-[#0d2836]">Attached Supporting Document</span>
                 </div>
-                <a
-                  href={selectedLeaveDetail.attachmentUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="px-3 py-1 rounded-lg bg-[#0e4a5c] text-white font-bold hover:bg-[#083543] transition"
+                <button
+                  type="button"
+                  onClick={() => leaveApi.downloadAttachment(selectedLeaveDetail.attachmentUrl!)}
+                  className="px-3 py-1 rounded-lg bg-[#0e4a5c] text-white font-bold hover:bg-[#083543] transition cursor-pointer"
                 >
                   Download / View
-                </a>
+                </button>
               </div>
             )}
 
@@ -2266,7 +2389,7 @@ export const LeavePortalPage: React.FC = () => {
                             Stage {appr.stepOrder ?? idx + 1}: {appr.approverName || 'Designated Approver'}
                           </span>
                           <span
-                            className={`text-[10px] font-bold px-2 py-0.5 rounded-md ${
+                            className={`text-xs font-bold px-2 py-0.5 rounded-md ${
                               appr.status === 'APPROVED'
                                 ? 'bg-emerald-100 text-emerald-800'
                                 : appr.status === 'REJECTED'
@@ -2278,24 +2401,24 @@ export const LeavePortalPage: React.FC = () => {
                           </span>
                         </div>
                         {appr.approverEmail && (
-                          <p className="text-[10px] text-slate-400">{appr.approverEmail}</p>
+                          <p className="text-xs text-slate-400">{appr.approverEmail}</p>
                         )}
                         {appr.comments && (
-                          <p className="text-[11px] text-slate-600 mt-1 italic">
+                          <p className="text-xs text-slate-600 mt-1 italic">
                             &ldquo;{appr.comments}&rdquo;
                           </p>
                         )}
                       </div>
-                      <div className="text-right text-[10px] text-slate-400">
+                      <div className="text-right text-xs text-slate-400">
                         {appr.actionedAt
-                          ? new Date(appr.actionedAt).toLocaleDateString()
+                          ? formatDate(appr.actionedAt)
                           : 'Pending Action'}
                       </div>
                     </div>
                   ))}
                 </div>
               ) : (
-                <div className="p-3 rounded-xl bg-slate-50 text-slate-500 italic text-[11px]">
+                <div className="p-3 rounded-xl bg-slate-50 text-slate-500 italic text-xs">
                   Standard direct manager review routing in effect.
                 </div>
               )}
@@ -2430,7 +2553,9 @@ export const LeavePortalPage: React.FC = () => {
                 onChange={(e) => setEncashmentForm({ ...encashmentForm, leaveTypeId: e.target.value })}
                 className="w-full rounded-xl border border-teal-200/90 bg-white px-3 py-2 text-xs text-slate-800 focus:border-[#0e4a5c] focus:outline-none focus:ring-1 focus:ring-[#0e4a5c]"
               >
-                {leaveTypes.map((t) => {
+                {leaveTypes
+                  .filter((t) => t.isEncashable || t.code?.toUpperCase() === 'ANNUAL')
+                  .map((t) => {
                   const bal = balances.find((b) => b.leaveTypeId === t.id);
                   const avail = bal ? Number(bal.availableDays) || 0 : 0;
                   return (
@@ -2491,30 +2616,32 @@ export const LeavePortalPage: React.FC = () => {
         </Modal>
       )}
 
-      {/* Team Capacity & Absence Heatmap Modal */}
+      {/* Team Capacity & Absence Heatmap Modal (Workdays Mon-Fri only) */}
       {isCapacityModalOpen && (
         <Modal
           isOpen={isCapacityModalOpen}
           onClose={() => setIsCapacityModalOpen(false)}
-          title="Team Capacity & Absence Heatmap (30-Day Forecast)"
+          title="Team Capacity & Absence Heatmap (Next 30 Days · Weekdays)"
           maxWidth="2xl"
         >
           <div className="space-y-4">
             <p className="text-xs text-slate-600 leading-relaxed">
-              Real-time daily staffing availability. Days with less than 75% staffing available are flagged as potential operational bottlenecks.
+              Real-time workday staffing availability (weekends excluded). Days with less than 75% staffing available are flagged as potential operational bottlenecks.
             </p>
 
             {isLoadingCapacity ? (
               <div className="p-6">
                 <TableSkeleton rows={4} cols={4} />
               </div>
-            ) : teamCapacity.length === 0 ? (
+            ) : teamCapacity.filter((d) => d.dayOfWeek !== 'SATURDAY' && d.dayOfWeek !== 'SUNDAY').length === 0 ? (
               <div className="p-8 text-center text-slate-500 text-xs">
                 No capacity records found for your department.
               </div>
             ) : (
               <div className="space-y-2 max-h-96 overflow-y-auto pr-1">
-                {teamCapacity.map((day) => {
+                {teamCapacity
+                  .filter((day) => day.dayOfWeek !== 'SATURDAY' && day.dayOfWeek !== 'SUNDAY')
+                  .map((day) => {
                   const absentList = day.absentEmployeeNames || day.onLeaveEmployees || [];
                   const absentCount = day.absentEmployeesCount ?? day.onLeaveCount ?? absentList.length;
                   const availableCount = day.availableCapacityCount ?? day.availableCount ?? 0;
@@ -2532,31 +2659,31 @@ export const LeavePortalPage: React.FC = () => {
                           : 'bg-white border-teal-100 text-slate-800'
                       }`}
                     >
-                      <div className="flex items-center gap-3">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span className="font-mono font-bold text-xs px-2 py-0.5 rounded bg-black/5">
-                          {day.date} ({day.dayOfWeek})
+                          {formatDate(day.date)} ({day.dayOfWeek.slice(0, 3)})
                         </span>
                         {isBottleneck && (
-                          <span className="text-[10px] font-extrabold uppercase px-1.5 py-0.5 rounded bg-rose-200 text-rose-800">
+                          <span className="text-xs font-extrabold uppercase px-1.5 py-0.5 rounded bg-rose-200 text-rose-800">
                             Bottleneck Alert
                           </span>
                         )}
                       </div>
 
-                      <div className="flex items-center gap-4">
+                      <div className="flex items-center justify-between sm:justify-end gap-4">
                         {absentCount > 0 ? (
-                          <div className="text-[11px] text-slate-600">
+                          <div className="text-xs text-slate-600">
                             Absent: <strong className="font-semibold text-slate-800">{absentList.join(', ')}</strong>
                           </div>
                         ) : (
-                          <span className="text-[11px] text-emerald-700 font-semibold">Full Staffing (100%)</span>
+                          <span className="text-xs text-emerald-700 font-semibold">Full Staffing (100%)</span>
                         )}
 
                         <div className="text-right">
                           <span className={`font-extrabold text-xs ${isBottleneck ? 'text-rose-700' : 'text-[#0e4a5c]'}`}>
                             {day.capacityPercentage}%
                           </span>
-                          <span className="text-[10px] text-slate-400 block">
+                          <span className="text-xs text-slate-400 block">
                             ({availableCount}/{totalMembers} present)
                           </span>
                         </div>
@@ -2577,6 +2704,65 @@ export const LeavePortalPage: React.FC = () => {
               </button>
             </div>
           </div>
+        </Modal>
+      )}
+
+      {/* Reject Leave Request Modal (Required Reason, consistent with Manager Approvals) */}
+      {rejectModalTarget && (
+        <Modal
+          isOpen={Boolean(rejectModalTarget)}
+          onClose={() => {
+            if (!isRejectingRequest) {
+              setRejectModalTarget(null);
+              setRejectError(null);
+            }
+          }}
+          title="Reject Leave Request"
+          maxWidth="md"
+        >
+          <form onSubmit={handleConfirmRejectModal} className="space-y-4">
+            {rejectError && (
+              <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">
+                {rejectError}
+              </div>
+            )}
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Reject leave application for{' '}
+              <strong className="text-[#0d2836]">{rejectModalTarget.employeeName || 'Employee'}</strong> ({formatDays(rejectModalTarget.totalDays)},{' '}
+              {formatDateRange(rejectModalTarget.startDate, rejectModalTarget.endDate)}).
+            </p>
+            <div>
+              <label htmlFor="leave-reject-reason" className="block text-xs font-bold text-[#0d2836] mb-1">
+                Rejection Reason <span className="text-rose-500">*</span>
+              </label>
+              <textarea
+                id="leave-reject-reason"
+                rows={3}
+                required
+                value={rejectReason}
+                onChange={(e) => setRejectReason(e.target.value)}
+                placeholder="Please state the reason for rejecting this leave request..."
+                className="w-full rounded-xl border border-teal-200/90 bg-white px-3 py-2 text-xs text-slate-800 focus:border-[#0e4a5c] focus:outline-none focus:ring-1 focus:ring-[#0e4a5c]"
+              />
+            </div>
+            <div className="flex justify-end gap-2.5 pt-2 border-t border-teal-50">
+              <button
+                type="button"
+                disabled={isRejectingRequest}
+                onClick={() => setRejectModalTarget(null)}
+                className="rounded-xl border border-teal-200 bg-white px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={isRejectingRequest || !rejectReason.trim()}
+                className="rounded-xl bg-rose-600 hover:bg-rose-700 px-4 py-2 text-xs font-bold text-white shadow-xs disabled:opacity-50 cursor-pointer"
+              >
+                {isRejectingRequest ? 'Rejecting...' : 'Confirm Rejection'}
+              </button>
+            </div>
+          </form>
         </Modal>
       )}
 

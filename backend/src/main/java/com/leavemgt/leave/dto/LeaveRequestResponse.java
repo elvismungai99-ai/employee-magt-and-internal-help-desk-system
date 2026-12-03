@@ -30,6 +30,9 @@ public class LeaveRequestResponse {
     private String reason;
     private LeaveRequestStatus status;
     private String attachmentUrl;
+    private String documentType;
+    private String documentNumber;
+    private LocalDate medicalCertIssueDate;
     private Boolean isHalfDay;
     private String halfDayPeriod;
     private UUID delegateId;

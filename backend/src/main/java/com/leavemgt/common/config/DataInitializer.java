@@ -173,6 +173,16 @@ public class DataInitializer implements CommandLineRunner {
                         "expires_at TIMESTAMPTZ NOT NULL, " +
                         "revoked_at TIMESTAMPTZ, " +
                         "created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP)",
+                "ALTER TABLE identity.users ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 0",
+                "ALTER TABLE identity.users ADD COLUMN IF NOT EXISTS gender VARCHAR(20)",
+                "CREATE TABLE IF NOT EXISTS identity.password_reset_tokens (" +
+                        "id UUID PRIMARY KEY DEFAULT gen_random_uuid(), " +
+                        "user_id UUID NOT NULL, " +
+                        "token_hash VARCHAR(255) NOT NULL UNIQUE, " +
+                        "expires_at TIMESTAMPTZ NOT NULL, " +
+                        "used_at TIMESTAMPTZ, " +
+                        "created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP)",
+                "ALTER TABLE identity.refresh_tokens ADD COLUMN IF NOT EXISTS replaced_by_token_hash VARCHAR(255)",
                 "UPDATE identity.reporting_hierarchy SET relationship_type = 'DOTTED_LINE' WHERE relationship_type = 'DOTTED'"
         };
 
@@ -190,6 +200,14 @@ public class DataInitializer implements CommandLineRunner {
                 "UPDATE leave.leave_requests SET is_half_day = FALSE WHERE is_half_day IS NULL",
                 "ALTER TABLE leave.leave_requests ADD COLUMN IF NOT EXISTS half_day_period VARCHAR(20)",
                 "ALTER TABLE leave.leave_requests ADD COLUMN IF NOT EXISTS delegate_id UUID",
+                "ALTER TABLE leave.leave_types ADD COLUMN IF NOT EXISTS is_encashable BOOLEAN NOT NULL DEFAULT FALSE",
+                "UPDATE leave.leave_types SET is_encashable = TRUE WHERE UPPER(code) = 'ANNUAL'",
+                "ALTER TABLE leave.leave_types ADD COLUMN IF NOT EXISTS eligible_gender VARCHAR(20)",
+                "UPDATE leave.leave_types SET eligible_gender = 'FEMALE' WHERE UPPER(code) = 'MATERNITY' AND (eligible_gender IS NULL OR eligible_gender = '')",
+                "UPDATE leave.leave_types SET eligible_gender = 'MALE' WHERE UPPER(code) = 'PATERNITY' AND (eligible_gender IS NULL OR eligible_gender = '')",
+                "ALTER TABLE leave.leave_balances ADD COLUMN IF NOT EXISTS comp_off_days NUMERIC(5,2) NOT NULL DEFAULT 0.00",
+                "ALTER TABLE leave.leave_balances DROP CONSTRAINT IF EXISTS chk_balance_integrity",
+                "ALTER TABLE leave.leave_balances ADD CONSTRAINT chk_balance_integrity CHECK (used_days <= (accrued_days + carried_over_days + comp_off_days))",
                 "CREATE TABLE IF NOT EXISTS leave.out_of_office_records (" +
                         "id UUID PRIMARY KEY DEFAULT gen_random_uuid(), " +
                         "leave_request_id UUID NOT NULL, " +
@@ -209,6 +227,22 @@ public class DataInitializer implements CommandLineRunner {
             } catch (Exception e) {
                 log.debug("Leave schema patch skipped: {}", e.getMessage());
             }
+        }
+
+        // Database-level exclusion constraint preventing overlapping active leave requests per user
+        try {
+            jdbcTemplate.execute("CREATE EXTENSION IF NOT EXISTS btree_gist");
+            jdbcTemplate.execute(
+                    "DO $$ BEGIN " +
+                    "IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'excl_no_overlapping_active_leave') THEN " +
+                    "ALTER TABLE leave.leave_requests ADD CONSTRAINT excl_no_overlapping_active_leave " +
+                    "EXCLUDE USING gist (user_id WITH =, daterange(start_date, end_date, '[]') WITH &&) " +
+                    "WHERE (status IN ('PENDING', 'APPROVED')); " +
+                    "END IF; " +
+                    "END $$;"
+            );
+        } catch (Exception e) {
+            log.debug("Leave exclusion constraint patch skipped: {}", e.getMessage());
         }
 
         // Ensure balance_transactions check constraint permits all TransactionType values (including ENCASHMENT and COMP_OFF_CREDIT)
@@ -266,13 +300,19 @@ public class DataInitializer implements CommandLineRunner {
             log.debug("Public balance_transactions patch skipped: {}", e.getMessage());
         }
 
-        // Ensure notifications channel check constraint permits WEBHOOK
+        // Ensure notifications channel check constraint permits WEBHOOK and read_at column exists
         try {
             jdbcTemplate.execute(
                     "ALTER TABLE platform.notifications DROP CONSTRAINT IF EXISTS notifications_channel_check; " +
                     "ALTER TABLE platform.notifications ADD CONSTRAINT notifications_channel_check " +
                     "CHECK (channel IN ('EMAIL', 'SLACK', 'WEBHOOK'))"
             );
+            jdbcTemplate.execute(
+                    "ALTER TABLE platform.notifications DROP CONSTRAINT IF EXISTS notifications_status_check; " +
+                    "ALTER TABLE platform.notifications ADD CONSTRAINT notifications_status_check " +
+                    "CHECK (status IN ('PENDING', 'SENT', 'SKIPPED', 'FAILED'))"
+            );
+            jdbcTemplate.execute("ALTER TABLE platform.notifications ADD COLUMN IF NOT EXISTS read_at TIMESTAMPTZ");
         } catch (Exception e) {
             log.debug("Platform notifications constraint patch skipped: {}", e.getMessage());
         }
@@ -303,6 +343,10 @@ public class DataInitializer implements CommandLineRunner {
                 "ALTER TABLE helpdesk.tickets ADD COLUMN IF NOT EXISTS csat_submitted_at TIMESTAMPTZ",
                 "ALTER TABLE leave.leave_requests ADD COLUMN IF NOT EXISTS document_url VARCHAR(500)",
                 "ALTER TABLE leave.leave_requests ADD COLUMN IF NOT EXISTS document_name VARCHAR(255)",
+                "ALTER TABLE leave.leave_requests ADD COLUMN IF NOT EXISTS document_type VARCHAR(100)",
+                "ALTER TABLE leave.leave_requests ADD COLUMN IF NOT EXISTS document_number VARCHAR(100)",
+                "ALTER TABLE leave.leave_requests ADD COLUMN IF NOT EXISTS medical_cert_issue_date DATE",
+                "ALTER TABLE helpdesk.ticket_categories ADD COLUMN IF NOT EXISTS default_queue_id UUID",
                 "CREATE TABLE IF NOT EXISTS platform.audit_logs (" +
                         "id UUID PRIMARY KEY DEFAULT gen_random_uuid(), " +
                         "timestamp TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL, " +
@@ -492,9 +536,10 @@ public class DataInitializer implements CommandLineRunner {
                         "Statutory annual leave entitlement under Employment Act 2007 (21 working days per year)",
                         true,
                         false,
+                        true,
                         "Standard Annual Leave Policy",
                         new BigDecimal("21.00"),
-                        new BigDecimal("1.75"),
+                        BigDecimal.ZERO,
                         new BigDecimal("7.00"),
                         3
                 ),
@@ -504,6 +549,7 @@ public class DataInitializer implements CommandLineRunner {
                         "Statutory sick leave entitlement under Employment Act 2007 (up to 30 days)",
                         true,
                         true,
+                        false,
                         "Standard Statutory Sick Leave Policy",
                         new BigDecimal("30.00"),
                         BigDecimal.ZERO,
@@ -516,6 +562,7 @@ public class DataInitializer implements CommandLineRunner {
                         "Statutory maternity leave under Employment Act 2007 (3 calendar months / 90 days fully paid)",
                         true,
                         true,
+                        false,
                         "Statutory Maternity Leave Policy",
                         new BigDecimal("90.00"),
                         BigDecimal.ZERO,
@@ -528,6 +575,7 @@ public class DataInitializer implements CommandLineRunner {
                         "Statutory paternity leave under Employment Act 2007 (2 weeks / 14 calendar days fully paid)",
                         true,
                         false,
+                        false,
                         "Statutory Paternity Leave Policy",
                         new BigDecimal("14.00"),
                         BigDecimal.ZERO,
@@ -539,6 +587,7 @@ public class DataInitializer implements CommandLineRunner {
                         "Casual Leave",
                         "Short duration leave for urgent personal or family emergencies",
                         true,
+                        false,
                         false,
                         "Company Casual Leave Policy",
                         new BigDecimal("10.00"),
@@ -556,9 +605,24 @@ public class DataInitializer implements CommandLineRunner {
                             .description(seed.description())
                             .isPaid(seed.isPaid())
                             .requiresAttachment(seed.requiresAttachment())
+                            .isEncashable(seed.isEncashable())
+                            .eligibleGender("MATERNITY".equalsIgnoreCase(seed.code()) ? "FEMALE"
+                                    : ("PATERNITY".equalsIgnoreCase(seed.code()) ? "MALE" : null))
                             .isActive(true)
                             .build())
             );
+            if ("MATERNITY".equalsIgnoreCase(leaveType.getCode()) && leaveType.getEligibleGender() == null) {
+                leaveType.setEligibleGender("FEMALE");
+                leaveType = leaveTypeRepository.save(leaveType);
+            } else if ("PATERNITY".equalsIgnoreCase(leaveType.getCode()) && leaveType.getEligibleGender() == null) {
+                leaveType.setEligibleGender("MALE");
+                leaveType = leaveTypeRepository.save(leaveType);
+            }
+            if (!Boolean.valueOf(seed.isEncashable()).equals(leaveType.getIsEncashable())
+                    && "ANNUAL".equalsIgnoreCase(leaveType.getCode())) {
+                leaveType.setIsEncashable(true);
+                leaveType = leaveTypeRepository.save(leaveType);
+            }
 
             // Check if active policy already exists for this type and year
             Optional<LeavePolicy> existingPolicy = leavePolicyRepository.findByLeaveTypeIdAndEffectiveYearAndIsActiveTrue(leaveType.getId(), currentYear);
@@ -575,6 +639,14 @@ public class DataInitializer implements CommandLineRunner {
                         .build();
 
                 leavePolicyRepository.save(policy);
+            } else if ("ANNUAL".equalsIgnoreCase(seed.code())
+                    && "Standard Annual Leave Policy".equals(existingPolicy.get().getPolicyName())
+                    && existingPolicy.get().getMonthlyAccrualRate() != null
+                    && existingPolicy.get().getMonthlyAccrualRate().compareTo(new BigDecimal("1.75")) == 0) {
+                // Upfront 21-day grant: clear legacy 1.75/mo rate so employees are not double-credited
+                LeavePolicy p = existingPolicy.get();
+                p.setMonthlyAccrualRate(BigDecimal.ZERO);
+                leavePolicyRepository.save(p);
             }
         }
         log.info("Initialized Kenyan statutory leave types and policies for year {}", currentYear);
@@ -607,23 +679,35 @@ public class DataInitializer implements CommandLineRunner {
             }
         }
 
-        // 2. Ticket Categories
+        // 2. Ticket Categories mapped to their dedicated default queues
+        Map<String, SupportQueue> queueByName = new HashMap<>();
+        for (QueueDefinition def : queueDefs) {
+            supportQueueRepository.findByName(def.name()).ifPresent(q -> queueByName.put(def.name(), q));
+        }
+
         List<CategoryDefinition> catDefs = List.of(
-                new CategoryDefinition("IT Hardware & Peripherals", "IT_HARDWARE", "Issues related to laptops, monitors, chargers, and workstation hardware", TicketPriority.HIGH),
-                new CategoryDefinition("Access & Permissions Request", "ACCESS_REQUEST", "System access, role changes, credentials, and software license grants", TicketPriority.MEDIUM),
-                new CategoryDefinition("Software Bug & Application Issues", "SOFTWARE_ISSUE", "Software malfunctions, crashes, and internal tooling bugs", TicketPriority.MEDIUM),
-                new CategoryDefinition("Network & Connectivity", "NETWORK", "Office Wi-Fi, VPN connectivity, internet outages, and LAN issues", TicketPriority.HIGH),
-                new CategoryDefinition("HR & Payroll Queries", "HR_QUERY", "General human resources, benefits, payroll, and workplace queries", TicketPriority.LOW)
+                new CategoryDefinition("IT Hardware & Peripherals", "IT_HARDWARE", "Issues related to laptops, monitors, chargers, and workstation hardware", TicketPriority.HIGH, "Hardware Support"),
+                new CategoryDefinition("Access & Permissions Request", "ACCESS_REQUEST", "System access, role changes, credentials, and software license grants", TicketPriority.MEDIUM, "Access & Identity Management"),
+                new CategoryDefinition("Software Bug & Application Issues", "SOFTWARE_ISSUE", "Software malfunctions, crashes, and internal tooling bugs", TicketPriority.MEDIUM, "Tier 1 Support"),
+                new CategoryDefinition("Network & Connectivity", "NETWORK", "Office Wi-Fi, VPN connectivity, internet outages, and LAN issues", TicketPriority.HIGH, "IT Networks & Infrastructure"),
+                new CategoryDefinition("HR & Payroll Queries", "HR_QUERY", "General human resources, benefits, payroll, and workplace queries", TicketPriority.LOW, "Tier 1 Support")
         );
         for (CategoryDefinition def : catDefs) {
-            if (!ticketCategoryRepository.existsByCode(def.code())) {
+            SupportQueue mappedQueue = queueByName.get(def.defaultQueueName());
+            Optional<TicketCategory> existingCat = ticketCategoryRepository.findByCode(def.code());
+            if (existingCat.isEmpty()) {
                 ticketCategoryRepository.save(TicketCategory.builder()
                         .name(def.name())
                         .code(def.code())
                         .description(def.description())
                         .defaultPriority(def.defaultPriority())
+                        .defaultQueue(mappedQueue)
                         .isActive(true)
                         .build());
+            } else if (existingCat.get().getDefaultQueue() == null && mappedQueue != null) {
+                TicketCategory cat = existingCat.get();
+                cat.setDefaultQueue(mappedQueue);
+                ticketCategoryRepository.save(cat);
             }
         }
 
@@ -697,6 +781,7 @@ public class DataInitializer implements CommandLineRunner {
             String description,
             boolean isPaid,
             boolean requiresAttachment,
+            boolean isEncashable,
             String policyName,
             BigDecimal annualAllowance,
             BigDecimal monthlyAccrualRate,
@@ -705,6 +790,6 @@ public class DataInitializer implements CommandLineRunner {
     ) {}
 
     private record QueueDefinition(String name, String description, String emailAlias) {}
-    private record CategoryDefinition(String name, String code, String description, TicketPriority defaultPriority) {}
+    private record CategoryDefinition(String name, String code, String description, TicketPriority defaultPriority, String defaultQueueName) {}
     private record SlaDefinition(String name, TicketPriority priority, int firstResponseMinutes, int resolutionMinutes, String escalationRuleJson) {}
 }

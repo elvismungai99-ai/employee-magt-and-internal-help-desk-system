@@ -34,6 +34,10 @@ public class TicketCategory {
     @Column(name = "default_priority", nullable = false, length = 20)
     private TicketPriority defaultPriority = TicketPriority.MEDIUM;
 
+    @ManyToOne(fetch = FetchType.EAGER)
+    @JoinColumn(name = "default_queue_id")
+    private SupportQueue defaultQueue;
+
     @Builder.Default
     @Column(name = "is_active", nullable = false)
     private Boolean isActive = true;

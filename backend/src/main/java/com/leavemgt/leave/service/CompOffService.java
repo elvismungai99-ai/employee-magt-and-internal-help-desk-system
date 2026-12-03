@@ -1,6 +1,8 @@
 package com.leavemgt.leave.service;
 
+import com.leavemgt.identity.entity.ReportingHierarchy;
 import com.leavemgt.identity.entity.User;
+import com.leavemgt.identity.repository.ReportingHierarchyRepository;
 import com.leavemgt.identity.repository.UserRepository;
 import com.leavemgt.leave.dto.CompOffDecisionRequest;
 import com.leavemgt.leave.dto.CompOffResponse;
@@ -11,14 +13,19 @@ import com.leavemgt.leave.repository.CompOffRequestRepository;
 import com.leavemgt.leave.repository.LeaveBalanceRepository;
 import com.leavemgt.leave.repository.LeaveTypeRepository;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.time.DayOfWeek;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import java.time.ZoneId;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
@@ -31,19 +38,31 @@ public class CompOffService {
     private final LeaveTypeRepository leaveTypeRepository;
     private final BalanceTransactionRepository transactionRepository;
     private final UserRepository userRepository;
+    private final ReportingHierarchyRepository reportingHierarchyRepository;
     private final LeaveBalanceService leaveBalanceService;
+
+    @Autowired(required = false)
+    private HolidayService holidayService;
+
+    @Autowired(required = false)
+    private com.leavemgt.platform.service.AuditLogService auditLogService;
+
+    @Value("${app.timezone:Africa/Nairobi}")
+    private String appTimezone = "Africa/Nairobi";
 
     public CompOffService(CompOffRequestRepository compOffRequestRepository,
                           LeaveBalanceRepository leaveBalanceRepository,
                           LeaveTypeRepository leaveTypeRepository,
                           BalanceTransactionRepository transactionRepository,
                           UserRepository userRepository,
+                          ReportingHierarchyRepository reportingHierarchyRepository,
                           LeaveBalanceService leaveBalanceService) {
         this.compOffRequestRepository = compOffRequestRepository;
         this.leaveBalanceRepository = leaveBalanceRepository;
         this.leaveTypeRepository = leaveTypeRepository;
         this.transactionRepository = transactionRepository;
         this.userRepository = userRepository;
+        this.reportingHierarchyRepository = reportingHierarchyRepository;
         this.leaveBalanceService = leaveBalanceService;
     }
 
@@ -57,8 +76,24 @@ public class CompOffService {
         }
 
         LocalDate workedDate = request.getWorkedDate();
-        if (workedDate.isAfter(LocalDate.now())) {
+        ZoneId zoneId;
+        try {
+            zoneId = ZoneId.of(appTimezone != null && !appTimezone.isBlank() ? appTimezone : "Africa/Nairobi");
+        } catch (Exception ex) {
+            zoneId = ZoneId.of("Africa/Nairobi");
+        }
+        LocalDate today = LocalDate.now(zoneId);
+        if (workedDate.isAfter(today)) {
             throw new IllegalArgumentException("Compensatory off worked date cannot be in the future");
+        }
+        if (workedDate.isBefore(today.minusDays(90))) {
+            throw new IllegalArgumentException("Compensatory off worked date cannot be older than 90 days");
+        }
+        boolean isNonWorkingDay = holidayService != null
+                ? !holidayService.isWorkingDay(workedDate)
+                : (workedDate.getDayOfWeek() == DayOfWeek.SATURDAY || workedDate.getDayOfWeek() == DayOfWeek.SUNDAY);
+        if (!isNonWorkingDay) {
+            throw new IllegalArgumentException("Compensatory off can only be claimed for weekends or official public holidays");
         }
 
         BigDecimal daysEarned = request.getDaysEarned() != null ? request.getDaysEarned() : BigDecimal.ONE;
@@ -81,6 +116,10 @@ public class CompOffService {
                 .build();
 
         CompOffRequest saved = compOffRequestRepository.save(compOff);
+        if (auditLogService != null) {
+            auditLogService.log(employee.getId(), employee.getEmail(), "COMP_OFF_SUBMITTED", "COMP_OFF",
+                    saved.getId().toString(), "Submitted comp-off claim for " + workedDate + " (" + daysEarned + " days)", null);
+        }
         log.info("Compensatory off request submitted by {} for date {} ({} days)",
                 employee.getEmail(), workedDate, daysEarned);
         return mapToResponse(saved);
@@ -95,13 +134,43 @@ public class CompOffService {
 
     @Transactional(readOnly = true)
     public List<CompOffResponse> getPendingRequests(UUID callerId, boolean isHrAdmin) {
-        return compOffRequestRepository.findByStatusOrderByCreatedAtDesc(CompOffStatus.PENDING).stream()
+        if (isHrAdmin) {
+            return compOffRequestRepository.findByStatusOrderByCreatedAtDesc(CompOffStatus.PENDING).stream()
+                    .filter(c -> !c.getUser().getId().equals(callerId))
+                    .map(this::mapToResponse)
+                    .collect(Collectors.toList());
+        }
+
+        User caller = userRepository.findById(callerId)
+                .orElseThrow(() -> new IllegalArgumentException("Caller not found: " + callerId));
+        boolean isLineManager = caller.getRoles().stream().anyMatch(r ->
+                "LINE_MANAGER".equalsIgnoreCase(r.getName()) ||
+                "ROLE_LINE_MANAGER".equalsIgnoreCase(r.getName()));
+
+        Set<UUID> subordinateIds = reportingHierarchyRepository
+                .findActiveSubordinatesForManager(callerId, LocalDate.now()).stream()
+                .map(rh -> rh.getEmployee().getId())
+                .filter(id -> !id.equals(callerId))
+                .collect(Collectors.toSet());
+
+        if (!isLineManager && subordinateIds.isEmpty()) {
+            throw new AccessDeniedException("Only Managers or HR Admins can view pending compensatory off claims");
+        }
+
+        if (subordinateIds.isEmpty()) {
+            return List.of();
+        }
+
+        return compOffRequestRepository.findByStatusAndUserIdInOrderByCreatedAtDesc(CompOffStatus.PENDING, subordinateIds).stream()
                 .map(this::mapToResponse)
                 .collect(Collectors.toList());
     }
 
     @Transactional(readOnly = true)
-    public List<CompOffResponse> getAllRequests(boolean isHrAdmin) {
+    public List<CompOffResponse> getAllRequests(UUID callerId, boolean isHrAdmin) {
+        if (!isHrAdmin) {
+            throw new AccessDeniedException("Only HR Administrators can list all compensatory off claims");
+        }
         return compOffRequestRepository.findAllByOrderByCreatedAtDesc().stream()
                 .map(this::mapToResponse)
                 .collect(Collectors.toList());
@@ -109,21 +178,10 @@ public class CompOffService {
 
     @Transactional
     public CompOffResponse approveRequest(UUID compOffId, CompOffDecisionRequest decision, UUID callerId, boolean isHrAdmin) {
-        if (!isHrAdmin) {
-            // Verify if caller has manager/admin role
-            User caller = userRepository.findById(callerId)
-                    .orElseThrow(() -> new IllegalArgumentException("Caller not found: " + callerId));
-            boolean hasPrivilege = caller.getRoles().stream().anyMatch(r ->
-                    "LINE_MANAGER".equalsIgnoreCase(r.getName()) ||
-                    "HR_ADMIN".equalsIgnoreCase(r.getName()) ||
-                    "ROLE_HR_ADMIN".equalsIgnoreCase(r.getName()));
-            if (!hasPrivilege) {
-                throw new AccessDeniedException("Only Managers or HR Admins can approve compensatory off claims");
-            }
-        }
-
-        CompOffRequest compOff = compOffRequestRepository.findById(compOffId)
+        CompOffRequest compOff = compOffRequestRepository.findByIdWithLock(compOffId)
                 .orElseThrow(() -> new IllegalArgumentException("Compensatory off request not found: " + compOffId));
+
+        authorizeDecision(compOff, callerId, isHrAdmin);
 
         if (compOff.getStatus() != CompOffStatus.PENDING) {
             throw new IllegalStateException("Compensatory off request is already " + compOff.getStatus());
@@ -150,8 +208,9 @@ public class CompOffService {
                             .orElseThrow(() -> new IllegalStateException("Failed to initialize balance for compensatory off credit"));
                 });
 
-        // Credit the balance
-        balance.setAccruedDays(balance.getAccruedDays().add(compOff.getDaysEarned()));
+        // Credit comp-off in dedicated comp_off_days bucket so monthly accrual caps never erase it
+        BigDecimal currentCompOff = balance.getCompOffDays() != null ? balance.getCompOffDays() : BigDecimal.ZERO;
+        balance.setCompOffDays(currentCompOff.add(compOff.getDaysEarned()));
         leaveBalanceRepository.save(balance);
 
         // Record balance transaction
@@ -173,6 +232,12 @@ public class CompOffService {
         compOff.setComments(comment);
         CompOffRequest updated = compOffRequestRepository.save(compOff);
 
+        if (auditLogService != null) {
+            auditLogService.log(approver.getId(), approver.getEmail(), "COMP_OFF_APPROVED", "COMP_OFF",
+                    updated.getId().toString(),
+                    String.format("Approved comp-off claim (%s days) for %s", compOff.getDaysEarned(), employee.getEmail()), null);
+        }
+
         log.info("Compensatory off request {} APPROVED by {} for employee {} (credited {} days)",
                 compOffId, approver.getEmail(), employee.getEmail(), compOff.getDaysEarned());
         return mapToResponse(updated);
@@ -180,8 +245,10 @@ public class CompOffService {
 
     @Transactional
     public CompOffResponse rejectRequest(UUID compOffId, CompOffDecisionRequest decision, UUID callerId, boolean isHrAdmin) {
-        CompOffRequest compOff = compOffRequestRepository.findById(compOffId)
+        CompOffRequest compOff = compOffRequestRepository.findByIdWithLock(compOffId)
                 .orElseThrow(() -> new IllegalArgumentException("Compensatory off request not found: " + compOffId));
+
+        authorizeDecision(compOff, callerId, isHrAdmin);
 
         if (compOff.getStatus() != CompOffStatus.PENDING) {
             throw new IllegalStateException("Compensatory off request is already " + compOff.getStatus());
@@ -197,9 +264,31 @@ public class CompOffService {
         compOff.setComments(comment);
         CompOffRequest updated = compOffRequestRepository.save(compOff);
 
+        if (auditLogService != null) {
+            auditLogService.log(approver.getId(), approver.getEmail(), "COMP_OFF_REJECTED", "COMP_OFF",
+                    updated.getId().toString(),
+                    "Rejected comp-off claim for " + compOff.getUser().getEmail() + (comment != null ? ": " + comment : ""), null);
+        }
+
         log.info("Compensatory off request {} REJECTED by {} for employee {}",
                 compOffId, approver.getEmail(), compOff.getUser().getEmail());
         return mapToResponse(updated);
+    }
+
+    private void authorizeDecision(CompOffRequest compOff, UUID callerId, boolean isHrAdmin) {
+        UUID claimantId = compOff.getUser().getId();
+        if (claimantId.equals(callerId)) {
+            throw new AccessDeniedException("Self-approval or self-rejection of compensatory off claims is not permitted");
+        }
+        if (isHrAdmin) {
+            return;
+        }
+        List<ReportingHierarchy> hierarchy = reportingHierarchyRepository.findActiveHierarchyForEmployee(claimantId, LocalDate.now());
+        boolean isClaimantManager = hierarchy.stream()
+                .anyMatch(rh -> rh.getManager() != null && rh.getManager().getId().equals(callerId));
+        if (!isClaimantManager) {
+            throw new AccessDeniedException("Only the claimant's assigned manager or HR Admin can action this compensatory off claim");
+        }
     }
 
     private CompOffResponse mapToResponse(CompOffRequest request) {

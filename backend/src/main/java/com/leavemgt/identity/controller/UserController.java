@@ -2,9 +2,11 @@ package com.leavemgt.identity.controller;
 
 import com.leavemgt.common.dto.ApiResponse;
 import com.leavemgt.identity.dto.ApproveRegistrationRequest;
+import com.leavemgt.identity.dto.ColleagueSummaryResponse;
 import com.leavemgt.identity.dto.CreateUserRequest;
 import com.leavemgt.identity.dto.ResetPasswordRequest;
 import com.leavemgt.identity.dto.UnlockUserRequest;
+import com.leavemgt.identity.dto.UpdateUserRequest;
 import com.leavemgt.identity.dto.UserProfileResponse;
 import com.leavemgt.identity.service.UserService;
 import jakarta.validation.Valid;
@@ -42,8 +44,8 @@ public class UserController {
     }
 
     @GetMapping("/colleagues")
-    public ResponseEntity<ApiResponse<java.util.List<UserProfileResponse>>> getActiveColleagues() {
-        return ResponseEntity.ok(ApiResponse.success(userService.getAllActiveUsers()));
+    public ResponseEntity<ApiResponse<java.util.List<ColleagueSummaryResponse>>> getActiveColleagues() {
+        return ResponseEntity.ok(ApiResponse.success(userService.getColleagueSummaries()));
     }
 
     @GetMapping("/pending-approvals")
@@ -59,7 +61,8 @@ public class UserController {
             @RequestBody(required = false) ApproveRegistrationRequest request) {
         UUID managerId = request != null ? request.getManagerId() : null;
         UUID deptId = request != null ? request.getDepartmentId() : null;
-        UserProfileResponse profile = userService.approveUserRegistration(userId, managerId, deptId);
+        java.util.List<UUID> queueIds = request != null ? request.getQueueIds() : null;
+        UserProfileResponse profile = userService.approveUserRegistration(userId, managerId, deptId, queueIds);
         return ResponseEntity.ok(ApiResponse.success(profile, "User registration approved and account activated successfully"));
     }
 
@@ -114,6 +117,27 @@ public class UserController {
         UUID adminId = (authentication != null && authentication.getPrincipal() instanceof UUID uuid) ? uuid : null;
         UserProfileResponse profile = userService.resetUserPassword(userId, request.getNewPassword(), adminId);
         return ResponseEntity.ok(ApiResponse.success(profile, "User password reset and active sessions revoked"));
+    }
+
+    @PutMapping("/{id}")
+    @PreAuthorize("hasAnyAuthority('ROLE_HR_ADMIN', 'HR_ADMIN')")
+    public ResponseEntity<ApiResponse<UserProfileResponse>> updateUser(
+            @PathVariable("id") UUID userId,
+            @Valid @RequestBody UpdateUserRequest request,
+            Authentication authentication) {
+        UUID adminId = (authentication != null && authentication.getPrincipal() instanceof UUID uuid) ? uuid : null;
+        UserProfileResponse profile = userService.updateUser(userId, request, adminId);
+        return ResponseEntity.ok(ApiResponse.success(profile, "Employee profile updated successfully"));
+    }
+
+    @PostMapping("/{id}/deactivate")
+    @PreAuthorize("hasAnyAuthority('ROLE_HR_ADMIN', 'HR_ADMIN')")
+    public ResponseEntity<ApiResponse<UserProfileResponse>> deactivateUser(
+            @PathVariable("id") UUID userId,
+            Authentication authentication) {
+        UUID adminId = (authentication != null && authentication.getPrincipal() instanceof UUID uuid) ? uuid : null;
+        UserProfileResponse profile = userService.deactivateUser(userId, adminId);
+        return ResponseEntity.ok(ApiResponse.success(profile, "Employee account deactivated and active sessions revoked"));
     }
 }
 

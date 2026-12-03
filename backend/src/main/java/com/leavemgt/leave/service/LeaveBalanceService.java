@@ -29,6 +29,9 @@ public class LeaveBalanceService {
     private final BalanceTransactionRepository transactionRepository;
     private final UserRepository userRepository;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.leavemgt.platform.service.AuditLogService auditLogService;
+
     public LeaveBalanceService(LeaveBalanceRepository balanceRepository,
                                LeaveTypeRepository typeRepository,
                                LeavePolicyRepository policyRepository,
@@ -75,8 +78,8 @@ public class LeaveBalanceService {
             if (policyOpt.isPresent()) {
                 BigDecimal accrualRate = policyOpt.get().getMonthlyAccrualRate();
                 if (accrualRate != null && accrualRate.compareTo(BigDecimal.ZERO) > 0) {
-                    // Grant full annual entitlement upfront so employees can schedule vacation across the calendar year
-                    initialAccrued = entitledDays;
+                    // Monthly-accruing policies earn balance via BalanceAccrualEngine rather than upfront grant
+                    initialAccrued = BigDecimal.ZERO;
                 }
             }
 
@@ -89,6 +92,7 @@ public class LeaveBalanceService {
                     .usedDays(BigDecimal.ZERO)
                     .pendingDays(BigDecimal.ZERO)
                     .carriedOverDays(BigDecimal.ZERO)
+                    .compOffDays(BigDecimal.ZERO)
                     .build();
 
             initialized.add(balanceRepository.save(balance));
@@ -110,7 +114,7 @@ public class LeaveBalanceService {
             }
         }
 
-        // Self-heal any zero-accrual records that were registered prior to full policy initialization
+        // Self-heal any zero-accrual records for upfront (non-monthly-accruing) leave policies
         for (LeaveBalance b : balances) {
             if ((b.getAccruedDays() == null || b.getAccruedDays().compareTo(BigDecimal.ZERO) == 0)
                     && (b.getUsedDays() == null || b.getUsedDays().compareTo(BigDecimal.ZERO) == 0)
@@ -118,6 +122,12 @@ public class LeaveBalanceService {
                 Optional<LeavePolicy> policyOpt = policyRepository.findByLeaveTypeIdAndEffectiveYearAndIsActiveTrue(b.getLeaveType().getId(), year);
                 if (policyOpt.isEmpty()) {
                     policyOpt = policyRepository.findFirstByLeaveTypeIdAndIsActiveTrueOrderByEffectiveYearDesc(b.getLeaveType().getId());
+                }
+                boolean isMonthlyAccruing = policyOpt.isPresent()
+                        && policyOpt.get().getMonthlyAccrualRate() != null
+                        && policyOpt.get().getMonthlyAccrualRate().compareTo(BigDecimal.ZERO) > 0;
+                if (isMonthlyAccruing) {
+                    continue;
                 }
                 BigDecimal allowance = policyOpt.map(LeavePolicy::getAnnualAllowance).orElseGet(() -> {
                     String code = b.getLeaveType().getCode() != null ? b.getLeaveType().getCode().toUpperCase() : "";
@@ -172,7 +182,7 @@ public class LeaveBalanceService {
                 balance.setAccruedDays(balance.getAccruedDays().add(amount));
             }
             case DEDUCTION -> {
-                BigDecimal available = balance.getAccruedDays().add(balance.getCarriedOverDays()).subtract(balance.getUsedDays());
+                BigDecimal available = balance.getTotalPoolDays().subtract(balance.getUsedDays());
                 if (amount.compareTo(available) > 0) {
                     throw new IllegalArgumentException("Deduction amount (" + amount + ") exceeds available balance (" + available + ")");
                 }
@@ -189,9 +199,9 @@ public class LeaveBalanceService {
             }
         }
 
-        // Check constraint safety: used_days <= accrued_days + carried_over_days
-        if (balance.getUsedDays().compareTo(balance.getAccruedDays().add(balance.getCarriedOverDays())) > 0) {
-            throw new IllegalArgumentException("Integrity violation: used days cannot exceed total accrued and carried over days");
+        // Check constraint safety: used_days <= accrued_days + carried_over_days + comp_off_days
+        if (balance.getUsedDays().compareTo(balance.getTotalPoolDays()) > 0) {
+            throw new IllegalArgumentException("Integrity violation: used days cannot exceed total accrued, carried over, and comp-off days");
         }
 
         BalanceTransaction tx = BalanceTransaction.builder()
@@ -204,6 +214,20 @@ public class LeaveBalanceService {
 
         transactionRepository.save(tx);
         LeaveBalance saved = balanceRepository.save(balance);
+
+        if (auditLogService != null) {
+            auditLogService.log(
+                    adminUserId,
+                    adminUser != null ? adminUser.getEmail() : "HR_ADMIN",
+                    "BALANCE_ADJUSTED",
+                    "LEAVE_BALANCE",
+                    saved.getId().toString(),
+                    String.format("Adjusted balance for %s (%s %d): %s %s days - %s",
+                            saved.getUser().getEmail(), saved.getLeaveType().getCode(), saved.getYear(),
+                            txType.name(), amount, request.getDescription() != null ? request.getDescription() : ""),
+                    null
+            );
+        }
 
         return mapToResponse(saved);
     }
@@ -260,6 +284,7 @@ public class LeaveBalanceService {
                 .usedDays(lb.getUsedDays())
                 .pendingDays(lb.getPendingDays())
                 .carriedOverDays(lb.getCarriedOverDays())
+                .compOffDays(lb.getCompOffDays())
                 .availableDays(lb.getAvailableDays())
                 .updatedAt(lb.getUpdatedAt())
                 .build();

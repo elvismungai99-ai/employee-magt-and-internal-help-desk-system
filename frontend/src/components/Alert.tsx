@@ -50,7 +50,8 @@ export const Alert: React.FC<AlertProps> = ({
         <button
           onClick={onClose}
           type="button"
-          className="text-gray-400 hover:text-gray-600 font-bold ml-2 text-sm"
+          aria-label="Dismiss notification"
+          className="text-gray-400 hover:text-gray-600 font-bold ml-2 text-sm cursor-pointer"
         >
           ×
         </button>

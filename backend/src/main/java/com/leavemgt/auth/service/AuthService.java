@@ -2,18 +2,22 @@ package com.leavemgt.auth.service;
 
 import com.leavemgt.auth.dto.AuthResponse;
 import com.leavemgt.auth.dto.ChangePasswordRequest;
+import com.leavemgt.auth.dto.ForgotPasswordRequest;
 import com.leavemgt.auth.dto.LoginRequest;
 import com.leavemgt.auth.dto.RefreshTokenRequest;
 import com.leavemgt.auth.dto.RegisterRequest;
+import com.leavemgt.auth.dto.ResetPasswordTokenRequest;
 import com.leavemgt.common.exception.RateLimitExceededException;
 import com.leavemgt.common.security.JwtService;
 import com.leavemgt.common.security.LoginRateLimiter;
 import com.leavemgt.common.security.RefreshTokenService;
 import com.leavemgt.identity.entity.Department;
+import com.leavemgt.identity.entity.PasswordResetToken;
 import com.leavemgt.identity.entity.Permission;
 import com.leavemgt.identity.entity.Role;
 import com.leavemgt.identity.entity.User;
 import com.leavemgt.identity.repository.DepartmentRepository;
+import com.leavemgt.identity.repository.PasswordResetTokenRepository;
 import com.leavemgt.identity.repository.RoleRepository;
 import com.leavemgt.identity.repository.UserRepository;
 import lombok.extern.slf4j.Slf4j;
@@ -23,6 +27,8 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.security.SecureRandom;
+import java.time.OffsetDateTime;
 import java.util.*;
 import java.util.stream.Collectors;
 
@@ -49,8 +55,22 @@ public class AuthService {
     @Value("${app.auth.require-registration-approval:true}")
     private boolean requireRegistrationApproval;
 
+    @Value("${app.auth.max-registrations-per-ip:100}")
+    private int maxRegistrationsPerIp = 100;
+
+    @Value("${app.frontend.base-url:http://localhost:5173}")
+    private String frontendBaseUrl = "http://localhost:5173";
+
+    private final SecureRandom resetRandom = new SecureRandom();
+
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.leavemgt.platform.service.AuditLogService auditLogService;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private PasswordResetTokenRepository passwordResetTokenRepository;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.leavemgt.notification.service.NotificationSender notificationSender;
 
     public AuthService(UserRepository userRepository,
                        RoleRepository roleRepository,
@@ -81,15 +101,17 @@ public class AuthService {
 
     @Transactional
     public User register(RegisterRequest request, String clientIp) {
-        if (clientIp != null && !clientIp.isBlank()) {
-            String regKey = "reg:" + clientIp;
-            if (loginRateLimiter.isBlocked(regKey)) {
-                throw new RateLimitExceededException("Too many registration requests from this address. Please try again later.");
-            }
-            loginRateLimiter.recordFailedAttempt(regKey);
+        boolean hasIp = clientIp != null && !clientIp.isBlank();
+        String regFailKey = hasIp ? "reg-fail:" + clientIp : null;
+        String regIpKey = hasIp ? "reg-ip:" + clientIp : null;
+        if (hasIp && (loginRateLimiter.isBlocked(regFailKey) || loginRateLimiter.isOverCeiling(regIpKey, maxRegistrationsPerIp, 900L))) {
+            throw new RateLimitExceededException("Too many registration requests from this address. Please try again later.");
         }
         String normalizedEmail = request.getEmail().toLowerCase().trim();
         if (userRepository.existsByEmailIgnoreCase(normalizedEmail)) {
+            if (hasIp) {
+                loginRateLimiter.recordFailedAttempt(regFailKey);
+            }
             throw new IllegalArgumentException("Email already in use");
         }
 
@@ -176,6 +198,14 @@ public class AuthService {
                 ? request.getJobTitle().trim()
                 : defaultJobTitle;
 
+        String normalizedGender = null;
+        if (request.getGender() != null && !request.getGender().isBlank()) {
+            String g = request.getGender().trim().toUpperCase();
+            if (Set.of("FEMALE", "MALE", "OTHER", "UNSPECIFIED").contains(g)) {
+                normalizedGender = "UNSPECIFIED".equals(g) ? null : g;
+            }
+        }
+
         User user = User.builder()
                 .firstName(request.getFirstName())
                 .lastName(request.getLastName())
@@ -184,12 +214,17 @@ public class AuthService {
                 .employeeCode(employeeCode)
                 .jobTitle(resolvedJobTitle)
                 .phone(request.getPhone())
+                .gender(normalizedGender)
                 .department(department)
                 .status(initialStatus)
                 .roles(assignedRoles)
                 .build();
 
         User savedUser = userRepository.save(user);
+        if (hasIp) {
+            loginRateLimiter.recordAttemptInWindow(regIpKey, 900L);
+            loginRateLimiter.reset(regFailKey);
+        }
 
         // If registered directly as ACTIVE, initialize current-year leave balances
         if ("ACTIVE".equalsIgnoreCase(initialStatus)) {
@@ -206,11 +241,14 @@ public class AuthService {
     @Transactional
     public AuthResponse login(LoginRequest request, String clientIp) {
         String normalizedEmail = request.getEmail().toLowerCase().trim();
-        String rateLimitKey = clientIp + ":" + normalizedEmail;
-        String accountLimitKey = "acct:" + normalizedEmail;
+        String safeIp = (clientIp != null && !clientIp.isBlank()) ? clientIp.trim() : "unknown";
+        String rateLimitKey = safeIp + ":" + normalizedEmail;
 
-        if (loginRateLimiter.isBlocked(rateLimitKey) || loginRateLimiter.isBlocked(accountLimitKey)) {
-            throw new RateLimitExceededException("Too many failed login attempts. Please try again in 15 minutes.");
+        if (loginRateLimiter.isBlocked(rateLimitKey)) {
+            long waitSeconds = loginRateLimiter.getRemainingCooldownSeconds(rateLimitKey);
+            throw new RateLimitExceededException(
+                    "Too many failed login attempts from this address. Please try again in " + Math.max(1L, waitSeconds) + " seconds."
+            );
         }
 
         List<User> matchingUsers = userRepository.findAllByEmailIgnoreCase(normalizedEmail);
@@ -218,7 +256,6 @@ public class AuthService {
 
         if (userOpt.isEmpty() || !matchesPasswordSafely(request.getPassword(), userOpt.get())) {
             loginRateLimiter.recordFailedAttempt(rateLimitKey);
-            loginRateLimiter.recordFailedAttempt(accountLimitKey);
             throw new BadCredentialsException("Invalid email or password");
         }
 
@@ -236,7 +273,6 @@ public class AuthService {
 
         // Reset rate limiter on successful authentication
         loginRateLimiter.reset(rateLimitKey);
-        loginRateLimiter.reset(accountLimitKey);
 
         return buildAuthResponse(user);
     }
@@ -267,7 +303,8 @@ public class AuthService {
                 user.getEmail(),
                 user.getFullName(),
                 roles,
-                permissions
+                permissions,
+                user.getTokenVersion() != null ? user.getTokenVersion() : 0
         );
 
         return AuthResponse.builder()
@@ -307,6 +344,7 @@ public class AuthService {
         }
 
         user.setPasswordHash(passwordEncoder.encode(request.getNewPassword()));
+        user.incrementTokenVersion();
         userRepository.save(user);
 
         // Revoke all existing refresh tokens so compromised sessions cannot persist
@@ -321,6 +359,114 @@ public class AuthService {
                     "USER",
                     user.getId().toString(),
                     "User rotated account password and revoked prior refresh tokens",
+                    clientIp
+            );
+        }
+    }
+
+    @Transactional
+    public void forgotPassword(ForgotPasswordRequest request, String clientIp) {
+        String normalizedEmail = request.getEmail().toLowerCase().trim();
+        if (clientIp != null && !clientIp.isBlank()) {
+            String forgotKey = "forgot:" + clientIp + ":" + normalizedEmail;
+            if (loginRateLimiter.isOverCeiling(forgotKey, 5, 900L)) {
+                throw new RateLimitExceededException("Too many password reset requests. Please try again later.");
+            }
+            loginRateLimiter.recordFailedAttempt(forgotKey);
+        }
+
+        if (passwordResetTokenRepository == null) {
+            throw new IllegalStateException("Password reset repository is not configured");
+        }
+
+        Optional<User> userOpt = resolveBestMatchingUser(userRepository.findAllByEmailIgnoreCase(normalizedEmail), normalizedEmail);
+        if (userOpt.isEmpty() || !"ACTIVE".equalsIgnoreCase(userOpt.get().getStatus())) {
+            // Return cleanly without revealing account existence
+            return;
+        }
+
+        User user = userOpt.get();
+        OffsetDateTime now = OffsetDateTime.now();
+        passwordResetTokenRepository.invalidateActiveTokensForUser(user.getId(), now);
+
+        byte[] randomBytes = new byte[32];
+        resetRandom.nextBytes(randomBytes);
+        String rawToken = Base64.getUrlEncoder().withoutPadding().encodeToString(randomBytes);
+        String tokenHash = refreshTokenService.hashToken(rawToken);
+
+        PasswordResetToken resetToken = PasswordResetToken.builder()
+                .user(user)
+                .tokenHash(tokenHash)
+                .expiresAt(now.plusMinutes(30))
+                .build();
+        passwordResetTokenRepository.save(resetToken);
+
+        String baseUrl = (frontendBaseUrl != null && !frontendBaseUrl.isBlank()) ? frontendBaseUrl.replaceAll("/+$", "") : "http://localhost:5173";
+        String resetLink = baseUrl + "/forgot-password?token=" + rawToken;
+        if (notificationSender != null) {
+            notificationSender.sendDirectEmail(
+                    user.getEmail(),
+                    "Password Reset Request",
+                    "Hello " + user.getFullName() + ",\n\n" +
+                            "Use the link below within 30 minutes to reset your password:\n" +
+                            resetLink + "\n\n" +
+                            "If you did not request this, you can safely ignore this email."
+            );
+        }
+
+        if (auditLogService != null) {
+            auditLogService.log(
+                    user.getId(),
+                    user.getEmail(),
+                    "PASSWORD_RESET_REQUESTED",
+                    "USER",
+                    user.getId().toString(),
+                    "Issued 30-minute self-service password reset token",
+                    clientIp
+            );
+        }
+    }
+
+    @Transactional
+    public void resetPasswordWithToken(ResetPasswordTokenRequest request, String clientIp) {
+        if (passwordResetTokenRepository == null) {
+            throw new IllegalStateException("Password reset repository is not configured");
+        }
+        String rawToken = request.getToken() != null ? request.getToken().trim() : "";
+        if (rawToken.isBlank()) {
+            throw new IllegalArgumentException("Invalid or expired password reset token");
+        }
+        String tokenHash = refreshTokenService.hashToken(rawToken);
+        PasswordResetToken tokenEntity = passwordResetTokenRepository.findByTokenHashWithUser(tokenHash)
+                .orElseThrow(() -> new IllegalArgumentException("Invalid or expired password reset token"));
+
+        if (!tokenEntity.isValid()) {
+            throw new IllegalArgumentException("Password reset token has already been used or has expired");
+        }
+
+        User user = tokenEntity.getUser();
+        if (user == null || !"ACTIVE".equalsIgnoreCase(user.getStatus())) {
+            throw new BadCredentialsException("User account is inactive or suspended");
+        }
+
+        user.setPasswordHash(passwordEncoder.encode(request.getNewPassword()));
+        user.incrementTokenVersion();
+        userRepository.save(user);
+
+        tokenEntity.setUsedAt(OffsetDateTime.now());
+        passwordResetTokenRepository.save(tokenEntity);
+
+        refreshTokenService.revokeAllTokensForUser(user.getId());
+        loginRateLimiter.resetForEmail(user.getEmail());
+
+        if (auditLogService != null) {
+            auditLogService.log(
+                    user.getId(),
+                    user.getEmail(),
+                    "PASSWORD_RESET_COMPLETED",
+                    "USER",
+                    user.getId().toString(),
+                    "User completed self-service password reset and revoked prior sessions",
                     clientIp
             );
         }
@@ -388,7 +534,8 @@ public class AuthService {
                 user.getEmail(),
                 user.getFullName(),
                 roles,
-                permissions
+                permissions,
+                user.getTokenVersion() != null ? user.getTokenVersion() : 0
         );
 
         var tokenPair = refreshTokenService.createRefreshToken(user);

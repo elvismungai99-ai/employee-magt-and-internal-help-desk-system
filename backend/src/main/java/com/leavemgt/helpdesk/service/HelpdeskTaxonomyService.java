@@ -78,11 +78,21 @@ public class HelpdeskTaxonomyService {
             throw new IllegalArgumentException("Ticket category with code '" + code + "' already exists");
         }
 
+        SupportQueue defaultQueue = null;
+        if (request.getDefaultQueueId() != null) {
+            defaultQueue = queueRepository.findById(request.getDefaultQueueId())
+                    .orElseThrow(() -> new IllegalArgumentException("Support queue not found with ID: " + request.getDefaultQueueId()));
+            if (!Boolean.TRUE.equals(defaultQueue.getIsActive())) {
+                throw new IllegalArgumentException("Default support queue is inactive");
+            }
+        }
+
         TicketCategory category = TicketCategory.builder()
                 .name(name)
                 .code(code)
                 .description(request.getDescription())
                 .defaultPriority(request.getDefaultPriority() != null ? request.getDefaultPriority() : TicketPriority.MEDIUM)
+                .defaultQueue(defaultQueue)
                 .isActive(true)
                 .build();
 
@@ -298,6 +308,29 @@ public class HelpdeskTaxonomyService {
         return mapSlaPolicy(saved);
     }
 
+    @Transactional
+    public SlaPolicyResponse updateSlaPolicy(UUID id, CreateSlaPolicyRequest request) {
+        SlaPolicy existing = slaPolicyRepository.findById(id)
+                .orElseThrow(() -> new IllegalArgumentException("SLA policy not found with ID: " + id));
+
+        if (request.getFirstResponseTargetMinutes() >= request.getResolutionTargetMinutes()) {
+            throw new IllegalArgumentException(String.format(
+                    "First response target minutes (%d) must be strictly less than resolution target minutes (%d)",
+                    request.getFirstResponseTargetMinutes(), request.getResolutionTargetMinutes()));
+        }
+
+        String name = request.getName().trim();
+        if (!existing.getName().equalsIgnoreCase(name) && slaPolicyRepository.existsByName(name)) {
+            throw new IllegalArgumentException("SLA policy with name '" + name + "' already exists");
+        }
+
+        existing.setName(name);
+        existing.setFirstResponseTargetMinutes(request.getFirstResponseTargetMinutes());
+        existing.setResolutionTargetMinutes(request.getResolutionTargetMinutes());
+        SlaPolicy saved = slaPolicyRepository.save(existing);
+        return mapSlaPolicy(saved);
+    }
+
     private void validateEscalationRule(EscalationRuleDto rule) {
         if (rule.getWarnAtPercent() == null || rule.getWarnAtPercent() < 1 || rule.getWarnAtPercent() > 100) {
             throw new IllegalArgumentException("warnAtPercent must be between 1 and 100");
@@ -318,6 +351,8 @@ public class HelpdeskTaxonomyService {
                 .code(c.getCode())
                 .description(c.getDescription())
                 .defaultPriority(c.getDefaultPriority())
+                .defaultQueueId(c.getDefaultQueue() != null ? c.getDefaultQueue().getId() : null)
+                .defaultQueueName(c.getDefaultQueue() != null ? c.getDefaultQueue().getName() : null)
                 .isActive(c.getIsActive())
                 .createdAt(c.getCreatedAt())
                 .build();

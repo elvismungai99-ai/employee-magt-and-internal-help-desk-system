@@ -43,9 +43,13 @@ public class NotificationDispatcher implements DomainEventHandler {
     @Override
     public boolean canHandle(String eventType) {
         return "LeaveApproved".equalsIgnoreCase(eventType)
+                || "LeaveRejected".equalsIgnoreCase(eventType)
                 || "LeaveRequested".equalsIgnoreCase(eventType)
                 || "SLABreached".equalsIgnoreCase(eventType)
+                || "TicketCreated".equalsIgnoreCase(eventType)
                 || "TicketAssigned".equalsIgnoreCase(eventType)
+                || "TicketCommented".equalsIgnoreCase(eventType)
+                || "TicketResolved".equalsIgnoreCase(eventType)
                 || "TicketUnassigned".equalsIgnoreCase(eventType);
     }
 
@@ -57,10 +61,18 @@ public class NotificationDispatcher implements DomainEventHandler {
 
         if ("LeaveApproved".equalsIgnoreCase(eventType)) {
             dispatchLeaveApproved(event, payload);
+        } else if ("LeaveRejected".equalsIgnoreCase(eventType)) {
+            dispatchLeaveRejected(event, payload);
         } else if ("LeaveRequested".equalsIgnoreCase(eventType)) {
             dispatchLeaveRequested(event, payload);
         } else if ("SLABreached".equalsIgnoreCase(eventType)) {
             dispatchSlaBreached(event, payload);
+        } else if ("TicketCreated".equalsIgnoreCase(eventType)) {
+            dispatchTicketCreated(event, payload);
+        } else if ("TicketCommented".equalsIgnoreCase(eventType)) {
+            dispatchTicketCommented(event, payload);
+        } else if ("TicketResolved".equalsIgnoreCase(eventType)) {
+            dispatchTicketResolved(event, payload);
         } else if ("TicketUnassigned".equalsIgnoreCase(eventType)) {
             dispatchTicketUnassigned(event, payload);
         } else if ("TicketAssigned".equalsIgnoreCase(eventType)) {
@@ -77,6 +89,20 @@ public class NotificationDispatcher implements DomainEventHandler {
             String message = "Your leave request for " + startDate + " to " + endDate + " has been approved.";
             createAndSend(employee, event, NotificationChannel.EMAIL, message);
             createAndSend(employee, event, NotificationChannel.WEBHOOK, message);
+        });
+    }
+
+    private void dispatchLeaveRejected(EventOutbox event, JsonNode payload) {
+        if (!payload.has("employeeId") || payload.get("employeeId").isNull()) return;
+        UUID employeeId = UUID.fromString(payload.get("employeeId").asText());
+        String startDate = payload.has("startDate") ? payload.get("startDate").asText() : "";
+        String endDate = payload.has("endDate") ? payload.get("endDate").asText() : "";
+        String reason = payload.has("reason") && !payload.get("reason").isNull() ? payload.get("reason").asText() : "";
+
+        userRepository.findById(employeeId).ifPresent(employee -> {
+            String message = "Your leave request for " + startDate + " to " + endDate + " was rejected."
+                    + (!reason.isBlank() ? " Reason: " + reason : "");
+            createAndSend(employee, event, NotificationChannel.EMAIL, message);
         });
     }
 
@@ -148,10 +174,86 @@ public class NotificationDispatcher implements DomainEventHandler {
         }
     }
 
+    private void dispatchTicketCreated(EventOutbox event, JsonNode payload) {
+        String ticketNumber = payload.has("ticketNumber") ? payload.get("ticketNumber").asText() : "";
+        String title = payload.has("title") ? payload.get("title").asText() : "New ticket";
+        String requesterIdText = payload.has("requesterId") && !payload.get("requesterId").isNull()
+                ? payload.get("requesterId").asText() : null;
+        String message = "New Ticket " + ticketNumber + ": " + title;
+
+        Set<User> recipients = new LinkedHashSet<>();
+        if (payload.has("queueId") && !payload.get("queueId").isNull() && !payload.get("queueId").asText().isBlank()) {
+            try {
+                UUID queueId = UUID.fromString(payload.get("queueId").asText());
+                queueMemberRepository.findByQueueIdAndIsActiveTrue(queueId)
+                        .forEach(qm -> recipients.add(qm.getAgentUser()));
+            } catch (Exception ignored) {}
+        }
+        if (recipients.isEmpty()) {
+            recipients.addAll(userRepository.findByRoleName("HR_ADMIN"));
+        }
+        for (User recipient : recipients) {
+            if (requesterIdText != null && requesterIdText.equals(recipient.getId().toString())) {
+                continue;
+            }
+            createAndSend(recipient, event, NotificationChannel.EMAIL, message);
+        }
+    }
+
+    private void dispatchTicketCommented(EventOutbox event, JsonNode payload) {
+        String ticketNumber = payload.has("ticketNumber") ? payload.get("ticketNumber").asText() : "";
+        String authorName = payload.has("authorName") ? payload.get("authorName").asText() : "Someone";
+        String authorId = payload.has("authorId") && !payload.get("authorId").isNull() ? payload.get("authorId").asText() : "";
+        String requesterId = payload.has("requesterId") && !payload.get("requesterId").isNull() ? payload.get("requesterId").asText() : "";
+        String assignedAgentId = payload.has("assignedAgentId") && !payload.get("assignedAgentId").isNull() ? payload.get("assignedAgentId").asText() : "";
+        String message = authorName + " replied on Ticket " + ticketNumber + ".";
+
+        Set<User> recipients = new LinkedHashSet<>();
+        if (!requesterId.isBlank() && !requesterId.equals(authorId)) {
+            try {
+                userRepository.findById(UUID.fromString(requesterId)).ifPresent(recipients::add);
+            } catch (Exception ignored) {}
+        } else if (!assignedAgentId.isBlank() && !assignedAgentId.equals(authorId)) {
+            try {
+                userRepository.findById(UUID.fromString(assignedAgentId)).ifPresent(recipients::add);
+            } catch (Exception ignored) {}
+        } else if (payload.has("queueId") && !payload.get("queueId").isNull() && !payload.get("queueId").asText().isBlank()) {
+            try {
+                UUID queueId = UUID.fromString(payload.get("queueId").asText());
+                queueMemberRepository.findByQueueIdAndIsActiveTrue(queueId)
+                        .forEach(qm -> recipients.add(qm.getAgentUser()));
+            } catch (Exception ignored) {}
+        }
+
+        for (User recipient : recipients) {
+            if (!recipient.getId().toString().equals(authorId)) {
+                createAndSend(recipient, event, NotificationChannel.EMAIL, message);
+            }
+        }
+    }
+
+    private void dispatchTicketResolved(EventOutbox event, JsonNode payload) {
+        if (!payload.has("requesterId") || payload.get("requesterId").isNull() || payload.get("requesterId").asText().isBlank()) {
+            return;
+        }
+        String ticketNumber = payload.has("ticketNumber") ? payload.get("ticketNumber").asText() : "";
+        String title = payload.has("title") ? payload.get("title").asText() : "";
+        UUID requesterId = UUID.fromString(payload.get("requesterId").asText());
+        String message = "Ticket " + ticketNumber + (!title.isBlank() ? " (" + title + ")" : "") + " has been resolved.";
+        userRepository.findById(requesterId).ifPresent(requester ->
+                createAndSend(requester, event, NotificationChannel.EMAIL, message));
+    }
+
     private void dispatchTicketAssigned(EventOutbox event, JsonNode payload) {
         String ticketNumber = payload.get("ticketNumber").asText();
-        if (payload.has("agentId") && !payload.get("agentId").isNull()) {
-            UUID agentId = UUID.fromString(payload.get("agentId").asText());
+        String agentIdText = null;
+        if (payload.has("agentId") && !payload.get("agentId").isNull() && !payload.get("agentId").asText().isBlank()) {
+            agentIdText = payload.get("agentId").asText();
+        } else if (payload.has("assignedAgentId") && !payload.get("assignedAgentId").isNull() && !payload.get("assignedAgentId").asText().isBlank()) {
+            agentIdText = payload.get("assignedAgentId").asText();
+        }
+        if (agentIdText != null) {
+            UUID agentId = UUID.fromString(agentIdText);
             userRepository.findById(agentId).ifPresent(agent -> {
                 String message = "Ticket " + ticketNumber + " has been assigned to you.";
                 createAndSend(agent, event, NotificationChannel.EMAIL, message);
@@ -171,9 +273,14 @@ public class NotificationDispatcher implements DomainEventHandler {
         Notification saved = notificationRepository.save(notification);
 
         try {
-            notificationSender.send(saved);
-            saved.setStatus(NotificationStatus.SENT);
-            saved.setSentAt(OffsetDateTime.now());
+            boolean delivered = notificationSender.send(saved);
+            if (delivered) {
+                saved.setStatus(NotificationStatus.SENT);
+                saved.setSentAt(OffsetDateTime.now());
+            } else {
+                saved.setStatus(NotificationStatus.SKIPPED);
+                saved.setSentAt(null);
+            }
         } catch (Exception e) {
             log.warn("Failed to dispatch notification {} to {}: {}", saved.getId(), recipient.getEmail(), e.getMessage());
             saved.setStatus(NotificationStatus.FAILED);
@@ -193,12 +300,17 @@ public class NotificationDispatcher implements DomainEventHandler {
 
         for (Notification n : failedList) {
             try {
-                notificationSender.send(n);
-                n.setStatus(NotificationStatus.SENT);
-                n.setSentAt(OffsetDateTime.now());
+                boolean delivered = notificationSender.send(n);
+                if (delivered) {
+                    n.setStatus(NotificationStatus.SENT);
+                    n.setSentAt(OffsetDateTime.now());
+                } else {
+                    n.setStatus(NotificationStatus.SKIPPED);
+                    n.setSentAt(null);
+                }
                 notificationRepository.save(n);
                 recovered++;
-                log.info("Successfully retried notification {}", n.getId());
+                log.info("Successfully retried notification {} (status={})", n.getId(), n.getStatus());
             } catch (Exception e) {
                 log.warn("Retry failed for notification {}: {}", n.getId(), e.getMessage());
             }

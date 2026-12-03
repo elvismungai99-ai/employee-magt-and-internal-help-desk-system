@@ -28,4 +28,6 @@ public class CreateTicketCategoryRequest {
 
     @Builder.Default
     private TicketPriority defaultPriority = TicketPriority.MEDIUM;
+
+    private java.util.UUID defaultQueueId;
 }

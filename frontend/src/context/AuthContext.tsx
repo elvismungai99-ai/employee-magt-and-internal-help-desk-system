@@ -1,10 +1,12 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { authApi, LoginPayload, RegisterPayload } from '../api/authApi';
 import {
+  getAccessToken,
   getStoredRefreshToken,
-  isPersistentSession,
+  refreshSessionShared,
   setAccessToken,
   setStoredRefreshToken,
+  broadcastLogout,
   registerLogoutCallback
 } from '../api/client';
 import { AuthResponseData, UserProfile, UserRole } from '../types';
@@ -57,14 +59,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     });
 
     const initAuth = async () => {
+      const existingAccessToken = getAccessToken();
       const storedRefreshToken = getStoredRefreshToken();
-      if (storedRefreshToken) {
-        const wasPersistent = isPersistentSession();
+      if (existingAccessToken) {
         try {
-          const authData = await authApi.refresh(storedRefreshToken);
-          setAccessToken(authData.accessToken);
-          setStoredRefreshToken(authData.refreshToken, wasPersistent);
-          setRoles(authData.roles || []);
+          await fetchProfile(true);
+          setIsLoading(false);
+          return;
+        } catch {
+          // Fall through to coordinated refresh if existing access token expired
+        }
+      }
+      if (storedRefreshToken) {
+        try {
+          const authData = await refreshSessionShared();
+          if (authData.roles && authData.roles.length > 0) {
+            setRoles(authData.roles);
+          }
           await fetchProfile(false);
         } catch {
           clearAuthState();
@@ -80,8 +91,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setIsLoading(true);
     try {
       const authData = await authApi.login(payload);
-      setAccessToken(authData.accessToken);
       setStoredRefreshToken(authData.refreshToken, rememberMe);
+      setAccessToken(authData.accessToken, rememberMe);
       setRoles(authData.roles || []);
 
       // Fetch full profile details; rethrow on failure so LoginPage surfaces the error instead of silently redirecting back
@@ -107,6 +118,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       await authApi.logout(refreshToken);
     } finally {
       clearAuthState();
+      broadcastLogout();
     }
   };
 

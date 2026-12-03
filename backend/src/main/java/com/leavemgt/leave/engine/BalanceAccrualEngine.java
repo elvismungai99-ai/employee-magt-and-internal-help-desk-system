@@ -115,6 +115,7 @@ public class BalanceAccrualEngine {
                                             .usedDays(BigDecimal.ZERO)
                                             .pendingDays(BigDecimal.ZERO)
                                             .carriedOverDays(BigDecimal.ZERO)
+                                            .compOffDays(BigDecimal.ZERO)
                                             .build();
                                     balanceRepository.save(lumpBal);
                                 } else {
@@ -131,7 +132,7 @@ public class BalanceAccrualEngine {
                             }
 
                             LeaveBalance balance = balanceRepository
-                                    .findByUserIdAndLeaveTypeIdAndYear(user.getId(), policy.getLeaveType().getId(), year)
+                                    .findByUserIdAndLeaveTypeIdAndYearWithLock(user.getId(), policy.getLeaveType().getId(), year)
                                     .orElseGet(() -> {
                                         LeaveBalance newBal = LeaveBalance.builder()
                                                 .user(user)
@@ -142,6 +143,7 @@ public class BalanceAccrualEngine {
                                                 .usedDays(BigDecimal.ZERO)
                                                 .pendingDays(BigDecimal.ZERO)
                                                 .carriedOverDays(BigDecimal.ZERO)
+                                                .compOffDays(BigDecimal.ZERO)
                                                 .build();
                                         return balanceRepository.save(newBal);
                                     });
@@ -158,20 +160,29 @@ public class BalanceAccrualEngine {
                                 continue;
                             }
 
+                            BigDecimal prevAccrued = balance.getAccruedDays() != null ? balance.getAccruedDays() : BigDecimal.ZERO;
                             BigDecimal accrualAmount = policy.getMonthlyAccrualRate();
-                            BigDecimal newAccrued = balance.getAccruedDays().add(accrualAmount);
+                            BigDecimal newAccrued = prevAccrued.add(accrualAmount);
                             if (policy.getAnnualAllowance() != null
                                     && policy.getAnnualAllowance().compareTo(BigDecimal.ZERO) > 0
                                     && newAccrued.compareTo(policy.getAnnualAllowance()) > 0) {
                                 newAccrued = policy.getAnnualAllowance();
                             }
+
+                            // Cap applies exclusively to accruedDays; compOffDays and carriedOverDays are untouched.
+                            BigDecimal actualDelta = newAccrued.subtract(prevAccrued);
+                            if (actualDelta.compareTo(BigDecimal.ZERO) <= 0) {
+                                userSkipped++;
+                                continue;
+                            }
+
                             balance.setAccruedDays(newAccrued);
                             balanceRepository.save(balance);
 
                             BalanceTransaction tx = BalanceTransaction.builder()
                                     .leaveBalance(balance)
                                     .transactionType(TransactionType.SCHEDULED_ACCRUAL)
-                                    .amountDays(accrualAmount)
+                                    .amountDays(actualDelta)
                                     .description(description)
                                     .build();
                             transactionRepository.save(tx);

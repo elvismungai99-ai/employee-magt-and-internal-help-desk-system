@@ -9,7 +9,8 @@ import {
   Users,
   User,
   Building2,
-  LifeBuoy
+  LifeBuoy,
+  BookOpen
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { leaveApi } from '../api/leaveApi';
@@ -54,6 +55,7 @@ export const TeamHubSidebar: React.FC<TeamHubSidebarProps> = ({ mobileOpen, onCl
   const isLeaveActive = location.pathname.startsWith('/leave');
   const isDashboardActive = location.pathname === '/' || location.pathname === '/dashboard';
   const isInboxActive = location.pathname.startsWith('/helpdesk');
+  const isKbActive = location.pathname.startsWith('/knowledge-base');
   const isApprovalsActive = location.pathname.startsWith('/approvals');
   const isAgentQueueActive = location.pathname.startsWith('/agent-queue');
   const isAdminActive = location.pathname.startsWith('/admin');
@@ -82,7 +84,7 @@ export const TeamHubSidebar: React.FC<TeamHubSidebarProps> = ({ mobileOpen, onCl
             <span className="text-sm font-bold tracking-tight text-[#0d2836] dark:text-slate-100 truncate leading-tight">
               Employee Mgmt
             </span>
-            <span className="text-[11px] text-[#155b6e] dark:text-[#38bdf8] font-medium tracking-normal mt-0.5 truncate">
+            <span className="text-xs text-[#155b6e] dark:text-[#38bdf8] font-medium tracking-normal mt-0.5 truncate">
               Internal Help Desk
             </span>
           </div>
@@ -133,7 +135,7 @@ export const TeamHubSidebar: React.FC<TeamHubSidebarProps> = ({ mobileOpen, onCl
               <span>Help Desk</span>
             </div>
             <span
-              className={`rounded-md px-2 py-0.5 text-[10px] font-bold ${
+              className={`rounded-md px-2 py-0.5 text-xs font-bold ${
                 isInboxActive
                   ? 'bg-white/20 text-white'
                   : 'bg-[#e3f4f1] dark:bg-[rgba(14,74,92,0.5)] text-[#0e4a5c] dark:text-[#38bdf8]'
@@ -143,10 +145,24 @@ export const TeamHubSidebar: React.FC<TeamHubSidebarProps> = ({ mobileOpen, onCl
             </span>
           </NavLink>
 
+          {/* 3b. Knowledge Base */}
+          <NavLink
+            to="/knowledge-base"
+            onClick={onCloseMobile}
+            className={`flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs font-semibold transition-all ${
+              isKbActive
+                ? 'bg-[#0e4a5c] text-white shadow-xs font-bold'
+                : 'text-slate-600 dark:text-slate-300 hover:text-[#0d2836] dark:hover:text-white hover:bg-[#f0f9f8] dark:hover:bg-[#162b36]'
+            }`}
+          >
+            <BookOpen className="h-4 w-4 shrink-0" />
+            <span>Knowledge Base</span>
+          </NavLink>
+
           {/* 4. Manager Approvals (Visible to LINE_MANAGER and HR_ADMIN) */}
           {hasAnyRole(['LINE_MANAGER', 'HR_ADMIN']) && (
             <div className="pt-2">
-              <div className="px-3 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+              <div className="px-3 pb-1 text-xs font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
                 Management
               </div>
               <NavLink
@@ -163,13 +179,13 @@ export const TeamHubSidebar: React.FC<TeamHubSidebarProps> = ({ mobileOpen, onCl
                   <span>Approvals</span>
                 </div>
                 {pendingApprovalsCount !== null && pendingApprovalsCount > 0 ? (
-                  <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                  <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${
                     isApprovalsActive ? 'bg-white dark:bg-[#11222b] text-[#0e4a5c] dark:text-[#38bdf8]' : 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-200 border border-amber-300 dark:border-amber-800/60'
                   }`}>
                     {pendingApprovalsCount}
                   </span>
                 ) : (
-                  <span className={`text-[10px] font-medium px-1.5 py-0.5 rounded ${
+                  <span className={`text-xs font-medium px-1.5 py-0.5 rounded ${
                     isApprovalsActive ? 'text-teal-100' : 'text-slate-400 dark:text-slate-500'
                   }`}>
                     0
@@ -195,7 +211,7 @@ export const TeamHubSidebar: React.FC<TeamHubSidebarProps> = ({ mobileOpen, onCl
                 <span>Agent Queue</span>
               </div>
               {queueCount !== null && queueCount > 0 ? (
-                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${
                   isAgentQueueActive ? 'bg-white dark:bg-[#11222b] text-[#0e4a5c] dark:text-[#38bdf8]' : 'bg-teal-100 dark:bg-teal-950/60 text-[#0e4a5c] dark:text-[#38bdf8] border border-teal-300 dark:border-teal-800/60'
                 }`}>
                   {queueCount}
@@ -231,12 +247,12 @@ export const TeamHubSidebar: React.FC<TeamHubSidebarProps> = ({ mobileOpen, onCl
               <p className="text-xs font-bold text-[#0d2836] dark:text-slate-100 truncate leading-tight">
                 {user?.fullName || 'User Account'}
               </p>
-              <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate leading-tight">
+              <p className="text-xs text-slate-500 dark:text-slate-400 truncate leading-tight">
                 {user?.employeeCode || 'Employee'}
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-1.5 pt-2 border-t border-teal-100/80 dark:border-[#1e3845] text-[10px] text-slate-600 dark:text-slate-400">
+          <div className="flex items-center gap-1.5 pt-2 border-t border-teal-100/80 dark:border-[#1e3845] text-xs text-slate-600 dark:text-slate-400">
             <Building2 className="h-3 w-3 text-teal-700 dark:text-[#38bdf8] shrink-0" />
             <span className="truncate">{user?.department?.name || 'General Operations'}</span>
           </div>

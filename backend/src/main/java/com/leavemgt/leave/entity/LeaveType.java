@@ -38,6 +38,13 @@ public class LeaveType {
     private Boolean requiresAttachment = false;
 
     @Builder.Default
+    @Column(name = "is_encashable", nullable = false)
+    private Boolean isEncashable = false;
+
+    @Column(name = "eligible_gender", length = 20)
+    private String eligibleGender;
+
+    @Builder.Default
     @Column(name = "is_active", nullable = false)
     private Boolean isActive = true;
 

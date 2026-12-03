@@ -54,11 +54,12 @@ public class NotificationSender {
     }
 
     /**
-     * Sends the notification across the specified channel (Email, Slack).
-     * Dispatches real email if JavaMailSender is configured, or sends to Slack webhook.
+     * Sends the notification across the specified channel (Email, Slack, Webhook).
+     * Dispatches real email if JavaMailSender is configured, or sends to Slack/generic webhook.
+     * Returns true if delivered to an external transport, or false if the transport is not configured (logged only).
      * Throws an exception on delivery failure.
      */
-    public void send(Notification notification) throws Exception {
+    public boolean send(Notification notification) throws Exception {
         if (simulateFailure.get()) {
             log.warn("Simulated delivery failure for notification {} (channel={})",
                     notification.getId(), notification.getChannel());
@@ -68,25 +69,7 @@ public class NotificationSender {
         String recipientEmail = notification.getRecipient() != null ? notification.getRecipient().getEmail() : null;
 
         if (notification.getChannel() == NotificationChannel.EMAIL) {
-            JavaMailSender mailSender = mailSenderProvider.getIfAvailable();
-            if (mailSender != null && recipientEmail != null && !recipientEmail.isBlank()) {
-                try {
-                    SimpleMailMessage mailMessage = new SimpleMailMessage();
-                    mailMessage.setFrom(fromEmail);
-                    mailMessage.setTo(recipientEmail);
-                    mailMessage.setSubject("Internal System Notification");
-                    mailMessage.setText(notification.getMessage());
-                    mailSender.send(mailMessage);
-                    log.info("Sent real SMTP email to {}", recipientEmail);
-                } catch (Exception e) {
-                    log.error("Failed to send SMTP email to {}: {}", recipientEmail, e.getMessage());
-                    throw e;
-                }
-            } else {
-                log.info("DISPATCHED [EMAIL] notification to {} (SMTP not configured, logged only): {}",
-                        recipientEmail != null ? recipientEmail : "SYSTEM",
-                        notification.getMessage());
-            }
+            return sendDirectEmail(recipientEmail, "Internal System Notification", notification.getMessage());
         } else if (notification.getChannel() == NotificationChannel.SLACK) {
             if (slackWebhookUrl != null && !slackWebhookUrl.isBlank()) {
                 try {
@@ -102,18 +85,19 @@ public class NotificationSender {
                     HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
                     if (response.statusCode() >= 400) {
                         log.warn("Slack webhook returned error code {}: {}", response.statusCode(), response.body());
-                    } else {
-                        log.info("Successfully posted notification to Slack webhook");
+                        throw new RuntimeException("Slack webhook returned HTTP " + response.statusCode());
                     }
+                    log.info("Successfully posted notification to Slack webhook");
+                    return true;
                 } catch (Exception e) {
                     log.error("Failed to send Slack webhook notification: {}", e.getMessage());
                     throw e;
                 }
-            } else {
-                log.info("DISPATCHED [SLACK] notification to {} (Slack webhook not configured, logged only): {}",
-                        recipientEmail != null ? recipientEmail : "SYSTEM",
-                        notification.getMessage());
             }
+            log.info("SKIPPED [SLACK] notification to {} (Slack webhook not configured, logged only): {}",
+                    recipientEmail != null ? recipientEmail : "SYSTEM",
+                    notification.getMessage());
+            return false;
         } else if (notification.getChannel() == NotificationChannel.WEBHOOK) {
             if (genericWebhookUrl != null && !genericWebhookUrl.isBlank()) {
                 try {
@@ -133,24 +117,48 @@ public class NotificationSender {
                     HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
                     if (response.statusCode() >= 400) {
                         log.warn("Generic webhook returned HTTP {}: {}", response.statusCode(), response.body());
-                    } else {
-                        log.info("Successfully posted notification to generic webhook");
+                        throw new RuntimeException("Generic webhook returned HTTP " + response.statusCode());
                     }
+                    log.info("Successfully posted notification to generic webhook");
+                    return true;
                 } catch (Exception e) {
                     log.error("Failed to post generic webhook notification: {}", e.getMessage());
                     throw e;
                 }
-            } else {
-                log.info("DISPATCHED [WEBHOOK] notification to {} (webhook URL not configured, logged only): {}",
-                        recipientEmail != null ? recipientEmail : "SYSTEM",
-                        notification.getMessage());
             }
+            log.info("SKIPPED [WEBHOOK] notification to {} (webhook URL not configured, logged only): {}",
+                    recipientEmail != null ? recipientEmail : "SYSTEM",
+                    notification.getMessage());
+            return false;
         } else {
-            log.info("DISPATCHED [{}] notification to {}: {}",
+            log.info("SKIPPED [{}] notification to {} (unsupported external transport, logged only): {}",
                     notification.getChannel(),
                     recipientEmail != null ? recipientEmail : "SYSTEM",
                     notification.getMessage());
+            return false;
         }
+    }
+
+    public boolean sendDirectEmail(String recipientEmail, String subject, String body) {
+        JavaMailSender mailSender = mailSenderProvider.getIfAvailable();
+        if (mailSender != null && recipientEmail != null && !recipientEmail.isBlank()) {
+            try {
+                SimpleMailMessage mailMessage = new SimpleMailMessage();
+                mailMessage.setFrom(fromEmail);
+                mailMessage.setTo(recipientEmail);
+                mailMessage.setSubject(subject != null ? subject : "Internal System Notification");
+                mailMessage.setText(body != null ? body : "");
+                mailSender.send(mailMessage);
+                log.info("Sent real SMTP email to {}", recipientEmail);
+                return true;
+            } catch (Exception e) {
+                log.error("Failed to send SMTP email to {}: {}", recipientEmail, e.getMessage());
+                throw e;
+            }
+        }
+        log.info("SKIPPED [EMAIL] delivery to {} (SMTP not configured, logged only)",
+                recipientEmail != null ? recipientEmail : "SYSTEM");
+        return false;
     }
 
     private URI validateWebhookUri(String rawUrl) throws Exception {

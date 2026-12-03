@@ -28,4 +28,9 @@ public class CreateLeaveTypeRequest {
 
     @Builder.Default
     private Boolean requiresAttachment = false;
+
+    @Builder.Default
+    private Boolean isEncashable = false;
+
+    private String eligibleGender;
 }

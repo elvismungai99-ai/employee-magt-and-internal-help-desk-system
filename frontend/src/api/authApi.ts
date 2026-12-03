@@ -13,6 +13,7 @@ export interface RegisterPayload {
   password: string;
   phone?: string;
   jobTitle?: string;
+  gender?: string;
   departmentId?: string;
   role?: string;
   roles?: string[];
@@ -50,6 +51,19 @@ export const authApi = {
       currentPassword,
       newPassword,
     });
+  },
+
+  forgotPassword: async (email: string): Promise<string> => {
+    const res = await apiClient.post<ApiResponse<void>>('/api/auth/forgot-password', { email });
+    return res.data?.message || 'If an active account exists for that email, password reset instructions have been issued.';
+  },
+
+  resetPasswordWithToken: async (token: string, newPassword: string): Promise<string> => {
+    const res = await apiClient.post<ApiResponse<void>>('/api/auth/reset-password', {
+      token,
+      newPassword,
+    });
+    return res.data?.message || 'Password has been reset successfully.';
   },
 
   logout: async (refreshToken?: string | null): Promise<void> => {

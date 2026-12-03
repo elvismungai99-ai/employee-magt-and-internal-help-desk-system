@@ -1,5 +1,7 @@
 package com.leavemgt.common.security;
 
+import com.leavemgt.identity.entity.User;
+import com.leavemgt.identity.repository.UserRepository;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -15,15 +17,19 @@ import org.springframework.web.filter.OncePerRequestFilter;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 
 @Component
 public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
     private final JwtService jwtService;
+    private final UserRepository userRepository;
 
-    public JwtAuthenticationFilter(JwtService jwtService) {
+    public JwtAuthenticationFilter(JwtService jwtService, UserRepository userRepository) {
         this.jwtService = jwtService;
+        this.userRepository = userRepository;
     }
 
     @Override
@@ -51,6 +57,22 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         try {
             if (jwtService.isTokenValid(jwt) && SecurityContextHolder.getContext().getAuthentication() == null) {
                 UUID userId = jwtService.extractUserId(jwt);
+                Integer tokenVersion = jwtService.extractTokenVersion(jwt);
+
+                Optional<User> userOpt = userRepository.findById(userId);
+                if (userOpt.isEmpty()) {
+                    filterChain.doFilter(request, response);
+                    return;
+                }
+                User user = userOpt.get();
+                int currentVersion = user.getTokenVersion() != null ? user.getTokenVersion() : 0;
+                if (!"ACTIVE".equalsIgnoreCase(user.getStatus())
+                        || tokenVersion == null
+                        || !Objects.equals(tokenVersion, currentVersion)) {
+                    filterChain.doFilter(request, response);
+                    return;
+                }
+
                 List<String> roles = jwtService.extractRoles(jwt);
                 List<String> permissions = jwtService.extractPermissions(jwt);
 

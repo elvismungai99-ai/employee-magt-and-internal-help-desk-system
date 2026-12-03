@@ -1,6 +1,7 @@
 package com.leavemgt.auth.dto;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.leavemgt.common.validation.StrongPassword;
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
@@ -32,11 +33,12 @@ public class RegisterRequest {
     private String email;
 
     @NotBlank(message = "Password is required")
-    @Size(min = 8, max = 72, message = "Password must be between 8 and 72 characters")
+    @StrongPassword
     private String password;
 
     private String phone;
     private String jobTitle;
+    private String gender;
     private UUID departmentId;
 
     // Optional user-dictated role or roles (e.g. EMPLOYEE, LINE_MANAGER, SUPPORT_AGENT, HR_ADMIN)

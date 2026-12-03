@@ -22,6 +22,7 @@ public class UserProfileResponse {
     private String fullName;
     private String jobTitle;
     private String phone;
+    private String gender;
     private String status;
     private DepartmentDto department;
     private List<String> roles;

@@ -6,6 +6,7 @@ export interface Department {
   name: string;
   code: string;
   description?: string;
+  managerId?: string;
   active?: boolean;
 }
 
@@ -26,6 +27,7 @@ export interface UserProfile {
   fullName: string;
   jobTitle?: string;
   phone?: string;
+  gender?: string;
   status: string;
   department?: {
     id: string;
@@ -78,7 +80,26 @@ export interface LeaveType {
   requiresApproval: boolean;
   isCarryForwardAllowed: boolean;
   maxCarryForwardDays: number;
+  isPaid?: boolean;
+  requiresAttachment?: boolean;
+  isEncashable?: boolean;
+  eligibleGender?: string;
+  isActive?: boolean;
   active: boolean;
+}
+
+export interface LeavePolicy {
+  id: string;
+  leaveTypeId: string;
+  leaveTypeCode: string;
+  leaveTypeName: string;
+  policyName: string;
+  annualAllowance: number;
+  monthlyAccrualRate: number;
+  maxCarryoverDays: number;
+  carryoverExpiryMonths: number;
+  effectiveYear: number;
+  isActive: boolean;
 }
 
 export interface LeaveBalance {
@@ -93,6 +114,7 @@ export interface LeaveBalance {
   usedDays: number;
   pendingDays: number;
   carriedOverDays: number;
+  compOffDays?: number;
   availableDays: number;
   updatedAt?: string;
 }
@@ -237,6 +259,8 @@ export interface TicketCategory {
   name: string;
   description?: string;
   defaultPriority: TicketPriority;
+  defaultQueueId?: string;
+  defaultQueueName?: string;
   active: boolean;
 }
 
@@ -245,7 +269,28 @@ export interface SupportQueue {
   code: string;
   name: string;
   description?: string;
+  emailAlias?: string;
   active: boolean;
+}
+
+export interface QueueMember {
+  queueId: string;
+  queueName?: string;
+  agentUserId: string;
+  agentName: string;
+  agentEmail: string;
+  isActive: boolean;
+  assignedAt?: string;
+}
+
+export interface SlaPolicy {
+  id: string;
+  name: string;
+  priority: TicketPriority;
+  firstResponseTargetMinutes: number;
+  resolutionTargetMinutes: number;
+  isActive: boolean;
+  createdAt?: string;
 }
 
 export interface TicketComment {

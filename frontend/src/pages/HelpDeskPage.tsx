@@ -17,6 +17,7 @@ import { StatusBadge } from '../components/StatusBadge';
 import { Modal } from '../components/Modal';
 import { Alert } from '../components/Alert';
 import { TableSkeleton } from '../components/Skeleton';
+import { formatDate, formatShortDateTime } from '../utils/dateFormat';
 
 export const HelpDeskPage: React.FC = () => {
   const { user, hasRole } = useAuth();
@@ -158,7 +159,7 @@ export const HelpDeskPage: React.FC = () => {
       });
       setActionAlert({
         type: 'success',
-        message: 'Support ticket opened successfully. A confirmation event was dispatched.',
+        message: 'Support ticket opened successfully.',
       });
       await loadData();
     } catch (err: any) {
@@ -259,7 +260,7 @@ export const HelpDeskPage: React.FC = () => {
   const renderSlaBadge = (t: Ticket) => {
     if (t.status === 'PENDING_USER') {
       return (
-        <span className="text-[11px] font-semibold text-sky-800 bg-sky-50 border border-sky-200 px-2 py-0.5 rounded flex items-center gap-1">
+        <span className="text-xs font-semibold text-sky-800 bg-sky-50 border border-sky-200 px-2 py-0.5 rounded flex items-center gap-1">
           <Clock className="h-3 w-3" />
           <span>SLA Paused (Waiting for Your Reply)</span>
         </span>
@@ -274,7 +275,7 @@ export const HelpDeskPage: React.FC = () => {
 
     if (diffMinutes < 0) {
       return (
-        <span className="text-[11px] font-bold text-rose-800 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 px-2 py-0.5 rounded flex items-center gap-1">
+        <span className="text-xs font-bold text-rose-800 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 px-2 py-0.5 rounded flex items-center gap-1">
           <AlertTriangle className="h-3 w-3 text-rose-600 dark:text-rose-400" />
           <span>SLA Breached ({Math.abs(diffMinutes)}m ago)</span>
         </span>
@@ -282,16 +283,16 @@ export const HelpDeskPage: React.FC = () => {
     }
     if (diffMinutes <= 120) {
       return (
-        <span className="text-[11px] font-bold text-amber-900 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800/60 px-2 py-0.5 rounded flex items-center gap-1">
+        <span className="text-xs font-bold text-amber-900 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800/60 px-2 py-0.5 rounded flex items-center gap-1">
           <Clock className="h-3 w-3 text-amber-600 dark:text-amber-400" />
           <span>Due Soon ({diffMinutes}m)</span>
         </span>
       );
     }
     return (
-      <span className="text-[11px] font-semibold text-[#0e4a5c] dark:text-[#38bdf8] bg-[#e3f4f1] dark:bg-[rgba(14,74,92,0.4)] border border-teal-200 dark:border-[#1e3845] px-2 py-0.5 rounded flex items-center gap-1">
+      <span className="text-xs font-semibold text-[#0e4a5c] dark:text-[#38bdf8] bg-[#e3f4f1] dark:bg-[rgba(14,74,92,0.4)] border border-teal-200 dark:border-[#1e3845] px-2 py-0.5 rounded flex items-center gap-1">
         <Clock className="h-3 w-3 text-teal-700 dark:text-[#38bdf8]" />
-        <span>Due {dueDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+        <span>Due {formatShortDateTime(t.slaDueAt)}</span>
       </span>
     );
   };
@@ -342,11 +343,12 @@ export const HelpDeskPage: React.FC = () => {
       )}
 
       {/* Filter Tabs and Search Bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 text-xs">
-          {['ALL', 'NEW', 'IN_PROGRESS', 'RESOLVED', 'CLOSED'].map((st) => (
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+          {['ALL', 'NEW', 'TRIAGED', 'ASSIGNED', 'IN_PROGRESS', 'PENDING_USER', 'RESOLVED', 'CLOSED'].map((st) => (
             <button
               key={st}
+              type="button"
               onClick={() => setStatusFilter(st)}
               className={`px-3 py-1.5 rounded-xl transition text-xs cursor-pointer ${
                 statusFilter === st
@@ -354,7 +356,7 @@ export const HelpDeskPage: React.FC = () => {
                   : 'bg-white dark:bg-[#11222b] border border-teal-200/90 dark:border-[#1e3845] text-slate-700 dark:text-slate-300 hover:text-[#0d2836] dark:hover:text-white hover:bg-[#f0f9f8] dark:hover:bg-[#162b36] font-medium'
               }`}
             >
-              {(st || '').replace(/_/g, ' ')}
+              {st === 'PENDING_USER' ? 'WAITING ON USER' : st.replace(/_/g, ' ')}
             </button>
           ))}
         </div>
@@ -364,6 +366,7 @@ export const HelpDeskPage: React.FC = () => {
           <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-400 dark:text-slate-500" />
           <input
             type="text"
+            aria-label="Search support tickets"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Search tickets by title, ID, or agent..."
@@ -401,13 +404,13 @@ export const HelpDeskPage: React.FC = () => {
                     <StatusBadge priority={t.priority} />
                     {renderSlaBadge(t)}
                     {t.csatRating && (
-                      <span className="text-[11px] font-bold text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 px-2 py-0.5 rounded flex items-center gap-1">
+                      <span className="text-xs font-bold text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 px-2 py-0.5 rounded flex items-center gap-1">
                         <Star className="h-3 w-3 fill-amber-400 text-amber-500" />
                         <span>CSAT: {t.csatRating}/5</span>
                       </span>
                     )}
                     {t.leaveRequestSummary && (
-                      <span className="text-[11px] font-semibold text-teal-800 dark:text-teal-300 bg-teal-50 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-800/60 px-2 py-0.5 rounded">
+                      <span className="text-xs font-semibold text-teal-800 dark:text-teal-300 bg-teal-50 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-800/60 px-2 py-0.5 rounded">
                         Linked: {t.leaveRequestSummary}
                       </span>
                     )}
@@ -424,18 +427,18 @@ export const HelpDeskPage: React.FC = () => {
                       <span className="text-slate-400 dark:text-slate-500 italic">Unassigned</span>
                     )}
                     {(t.totalPausedMinutes ?? 0) > 0 && (
-                      <span className="text-slate-500 dark:text-slate-400 text-[11px]">
+                      <span className="text-slate-500 dark:text-slate-400 text-xs">
                         Paused time: {t.totalPausedMinutes}m
                       </span>
                     )}
                   </div>
                 </div>
 
-                <div className="text-right text-xs text-slate-400 dark:text-slate-500 flex flex-col items-end gap-1 shrink-0">
-                  <span className="font-medium text-slate-500 dark:text-slate-400">{t.createdAt ? new Date(t.createdAt).toLocaleDateString() : ''}</span>
-                  {t.slaDueAt && (
-                    <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-slate-50 dark:bg-[#0e1c24] text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-[#1e3845]">
-                      Target: {new Date(t.slaDueAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                <div className="text-right text-xs text-slate-400 dark:text-slate-500 flex flex-col items-start md:items-end gap-1 shrink-0">
+                  <span className="font-medium text-slate-500 dark:text-slate-400">{formatDate(t.createdAt, '')}</span>
+                  {t.slaDueAt && t.status !== 'RESOLVED' && t.status !== 'CLOSED' && (
+                    <span className="text-xs font-semibold px-2 py-0.5 rounded bg-slate-50 dark:bg-[#0e1c24] text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-[#1e3845]">
+                      Target: {formatShortDateTime(t.slaDueAt)}
                     </span>
                   )}
                 </div>
@@ -463,10 +466,11 @@ export const HelpDeskPage: React.FC = () => {
 
         <form onSubmit={handleCreateSubmit} className="space-y-4">
           <div>
-            <label className="block text-sm font-semibold text-slate-900 dark:text-slate-100 mb-1">
+            <label htmlFor="ticket-category-select" className="block text-sm font-semibold text-slate-900 dark:text-slate-100 mb-1">
               Category <span className="text-rose-500">*</span>
             </label>
             <select
+              id="ticket-category-select"
               required
               value={createForm.categoryId}
               onChange={(e) => setCreateForm({ ...createForm, categoryId: e.target.value })}
@@ -482,10 +486,11 @@ export const HelpDeskPage: React.FC = () => {
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label className="block text-xs font-bold text-[#0d2836] dark:text-slate-100 mb-1">
+              <label htmlFor="ticket-queue-select" className="block text-xs font-bold text-[#0d2836] dark:text-slate-100 mb-1">
                 Queue (Optional)
               </label>
               <select
+                id="ticket-queue-select"
                 value={createForm.queueId || ''}
                 onChange={(e) => setCreateForm({ ...createForm, queueId: e.target.value })}
                 className="block w-full px-3 py-2 border border-teal-200 dark:border-[#1e3845] rounded-xl text-xs focus:ring-1 focus:ring-[#0e4a5c] dark:focus:ring-[#38bdf8] focus:border-[#0e4a5c] dark:focus:border-[#38bdf8] bg-white dark:bg-[#0d1b22] text-[#0d2836] dark:text-slate-100"
@@ -500,10 +505,11 @@ export const HelpDeskPage: React.FC = () => {
             </div>
 
             <div>
-              <label className="block text-xs font-bold text-[#0d2836] dark:text-slate-100 mb-1">
+              <label htmlFor="ticket-priority-select" className="block text-xs font-bold text-[#0d2836] dark:text-slate-100 mb-1">
                 Priority
               </label>
               <select
+                id="ticket-priority-select"
                 value={createForm.priority}
                 onChange={(e) => setCreateForm({ ...createForm, priority: e.target.value as TicketPriority })}
                 className="block w-full px-3 py-2 border border-teal-200 dark:border-[#1e3845] rounded-xl text-xs focus:ring-1 focus:ring-[#0e4a5c] dark:focus:ring-[#38bdf8] focus:border-[#0e4a5c] dark:focus:border-[#38bdf8] bg-white dark:bg-[#0d1b22] text-[#0d2836] dark:text-slate-100"
@@ -519,10 +525,11 @@ export const HelpDeskPage: React.FC = () => {
           {/* Optional Link to Leave Request */}
           {myLeaveRequests.length > 0 && (
             <div>
-              <label className="block text-xs font-bold text-[#0d2836] dark:text-slate-100 mb-1">
+              <label htmlFor="ticket-leave-select" className="block text-xs font-bold text-[#0d2836] dark:text-slate-100 mb-1">
                 Link to Leave Request <span className="text-slate-400 dark:text-slate-500 font-normal text-xs">(Optional &mdash; for leave or balance inquiries)</span>
               </label>
               <select
+                id="ticket-leave-select"
                 value={createForm.leaveRequestId || ''}
                 onChange={(e) => setCreateForm({ ...createForm, leaveRequestId: e.target.value })}
                 className="block w-full px-3 py-2 border border-teal-200 dark:border-[#1e3845] rounded-xl text-xs focus:ring-1 focus:ring-[#0e4a5c] dark:focus:ring-[#38bdf8] focus:border-[#0e4a5c] dark:focus:border-[#38bdf8] bg-white dark:bg-[#0d1b22] text-[#0d2836] dark:text-slate-100"
@@ -538,10 +545,11 @@ export const HelpDeskPage: React.FC = () => {
           )}
 
           <div>
-            <label className="block text-xs font-bold text-[#0d2836] dark:text-slate-100 mb-1">
+            <label htmlFor="ticket-title-input" className="block text-xs font-bold text-[#0d2836] dark:text-slate-100 mb-1">
               Title <span className="text-rose-500">*</span>
             </label>
             <input
+              id="ticket-title-input"
               type="text"
               required
               value={createForm.title}
@@ -552,10 +560,11 @@ export const HelpDeskPage: React.FC = () => {
           </div>
 
           <div>
-            <label className="block text-xs font-bold text-[#0d2836] dark:text-slate-100 mb-1">
+            <label htmlFor="ticket-description-input" className="block text-xs font-bold text-[#0d2836] dark:text-slate-100 mb-1">
               Description <span className="text-rose-500">*</span>
             </label>
             <textarea
+              id="ticket-description-input"
               required
               rows={4}
               value={createForm.description}
@@ -616,13 +625,13 @@ export const HelpDeskPage: React.FC = () => {
             {/* Requester & Assignee Meta */}
             <div className="grid grid-cols-2 gap-4 text-xs text-slate-600 dark:text-slate-300 bg-[#f8fbfb] dark:bg-[#0e1c24] border border-teal-100 dark:border-[#1e3845] p-3 rounded-xl">
               <div>
-                <span className="text-slate-400 dark:text-slate-500 text-[11px] block">Requester:</span>
+                <span className="text-slate-400 dark:text-slate-500 text-xs block">Requester:</span>
                 <span className="font-bold text-[#0d2836] dark:text-slate-100">
                   {selectedTicket.requesterName || user?.fullName}
                 </span>
               </div>
               <div>
-                <span className="text-slate-400 dark:text-slate-500 text-[11px] block">Assigned Agent:</span>
+                <span className="text-slate-400 dark:text-slate-500 text-xs block">Assigned Agent:</span>
                 <span className="font-bold text-[#0e4a5c] dark:text-[#38bdf8]">
                   {selectedTicket.assignedAgentName || 'Unassigned'}
                 </span>
@@ -635,7 +644,7 @@ export const HelpDeskPage: React.FC = () => {
                 <div className="flex-1 text-xs">
                   <span className="font-bold text-[#0d2836] dark:text-slate-100">Linked Leave Request: </span>
                   <span className="text-[#0e4a5c] dark:text-[#38bdf8] font-semibold">{selectedTicket.leaveRequestSummary}</span>
-                  <p className="text-[11px] text-[#155b6e] dark:text-teal-300 mt-0.5">
+                  <p className="text-xs text-[#155b6e] dark:text-teal-300 mt-0.5">
                     This support ticket is tied to your leave records for seamless HR coordination.
                   </p>
                 </div>
@@ -662,6 +671,7 @@ export const HelpDeskPage: React.FC = () => {
                 </span>
                 <input
                   type="text"
+                  aria-label="Feedback or reopen reason"
                   value={feedbackText || reopenReason}
                   onChange={(e) => {
                     setFeedbackText(e.target.value);
@@ -700,7 +710,7 @@ export const HelpDeskPage: React.FC = () => {
                     </span>
                   </div>
                   {selectedTicket.csatRating && (
-                    <span className="text-[10px] font-bold text-emerald-800 dark:text-emerald-300 bg-emerald-100 dark:bg-emerald-950/60 px-2 py-0.5 rounded">
+                    <span className="text-xs font-bold text-emerald-800 dark:text-emerald-300 bg-emerald-100 dark:bg-emerald-950/60 px-2 py-0.5 rounded">
                       Rating Submitted
                     </span>
                   )}
@@ -739,6 +749,7 @@ export const HelpDeskPage: React.FC = () => {
                         <button
                           key={rating}
                           type="button"
+                          aria-label={`Rate ${rating} out of 5 stars`}
                           onClick={() => setCsatRating(rating)}
                           className={`p-1.5 rounded-lg border transition cursor-pointer ${
                             csatRating >= rating
@@ -793,7 +804,7 @@ export const HelpDeskPage: React.FC = () => {
                     >
                       <div className="flex items-center gap-2 truncate">
                         <span className="font-semibold text-slate-800 dark:text-slate-200 truncate">{att.fileName}</span>
-                        <span className="text-[10px] text-slate-400 dark:text-slate-500">
+                        <span className="text-xs text-slate-400 dark:text-slate-500">
                           ({Math.round(att.fileSizeBytes / 1024)} KB)
                         </span>
                       </div>
@@ -812,9 +823,10 @@ export const HelpDeskPage: React.FC = () => {
               )}
 
               {selectedTicket.status !== 'CLOSED' && (
-                <form onSubmit={handleUploadAttachment} className="flex items-center gap-2 pt-2 border-t border-teal-100 dark:border-[#1e3845]">
+                <form onSubmit={handleUploadAttachment} className="flex flex-wrap items-center gap-2 pt-2 border-t border-teal-100 dark:border-[#1e3845]">
                   <input
                     type="file"
+                    aria-label="Upload ticket attachment"
                     onChange={(e) => setAttachmentFile(e.target.files?.[0] || null)}
                     className="text-xs text-slate-600 dark:text-slate-300 file:mr-2 file:py-1 file:px-2.5 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-slate-200 dark:file:bg-[#192f3b] file:text-slate-800 dark:file:text-slate-200 hover:file:bg-slate-300 dark:hover:file:bg-[#244655]"
                   />
@@ -854,13 +866,13 @@ export const HelpDeskPage: React.FC = () => {
                           <span className="flex items-center gap-1.5">
                             {c.authorName}
                             {isInternal && (
-                              <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] bg-amber-200 dark:bg-amber-900/60 text-amber-900 dark:text-amber-200 font-bold uppercase">
+                              <span className="inline-flex items-center px-1.5 py-0.5 rounded text-xs bg-amber-200 dark:bg-amber-900/60 text-amber-900 dark:text-amber-200 font-bold uppercase">
                                 Internal Note
                               </span>
                             )}
                           </span>
-                          <span className="text-[10px] text-slate-400 dark:text-slate-500">
-                            {new Date(c.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                          <span className="text-xs text-slate-400 dark:text-slate-500">
+                            {formatShortDateTime(c.createdAt)}
                           </span>
                         </div>
                         <p className="whitespace-pre-wrap">{c.content}</p>

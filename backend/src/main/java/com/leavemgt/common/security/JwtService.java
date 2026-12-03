@@ -72,11 +72,16 @@ public class JwtService {
     }
 
     public String generateAccessToken(UUID userId, String email, String fullName, Collection<String> roles, Collection<String> permissions) {
+        return generateAccessToken(userId, email, fullName, roles, permissions, 0);
+    }
+
+    public String generateAccessToken(UUID userId, String email, String fullName, Collection<String> roles, Collection<String> permissions, int tokenVersion) {
         Map<String, Object> claims = new HashMap<>();
         claims.put("email", email);
         claims.put("fullName", fullName);
         claims.put("roles", new ArrayList<>(roles));
         claims.put("permissions", new ArrayList<>(permissions));
+        claims.put("tokenVersion", tokenVersion);
 
         return Jwts.builder()
                 .claims(claims)
@@ -85,6 +90,10 @@ public class JwtService {
                 .expiration(new Date(System.currentTimeMillis() + accessTokenExpirationMs))
                 .signWith(getSigningKey())
                 .compact();
+    }
+
+    public Integer extractTokenVersion(String token) {
+        return extractClaim(token, claims -> claims.get("tokenVersion", Integer.class));
     }
 
     public UUID extractUserId(String token) {

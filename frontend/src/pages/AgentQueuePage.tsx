@@ -8,6 +8,7 @@ import { StatusBadge } from '../components/StatusBadge';
 import { Modal } from '../components/Modal';
 import { Alert } from '../components/Alert';
 import { TableSkeleton } from '../components/Skeleton';
+import { formatShortDateTime } from '../utils/dateFormat';
 
 export const AgentQueuePage: React.FC = () => {
   const { user } = useAuth();
@@ -186,7 +187,7 @@ export const AgentQueuePage: React.FC = () => {
   const renderSlaBadge = (t: Ticket) => {
     if (t.status === 'PENDING_USER') {
       return (
-        <span className="text-[11px] font-bold text-sky-900 bg-sky-50 border border-sky-200 px-2 py-0.5 rounded flex items-center gap-1">
+        <span className="text-xs font-bold text-sky-900 bg-sky-50 border border-sky-200 px-2 py-0.5 rounded flex items-center gap-1">
           <Clock className="h-3 w-3" />
           <span>SLA PAUSED (Awaiting Requester)</span>
         </span>
@@ -201,7 +202,7 @@ export const AgentQueuePage: React.FC = () => {
 
     if (diffMinutes < 0) {
       return (
-        <span className="text-[11px] font-bold text-rose-800 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 px-2 py-0.5 rounded flex items-center gap-1">
+        <span className="text-xs font-bold text-rose-800 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 px-2 py-0.5 rounded flex items-center gap-1">
           <AlertTriangle className="h-3 w-3 text-rose-600 dark:text-rose-400" />
           <span>SLA BREACHED ({Math.abs(diffMinutes)}m ago)</span>
         </span>
@@ -209,16 +210,16 @@ export const AgentQueuePage: React.FC = () => {
     }
     if (diffMinutes <= 120) {
       return (
-        <span className="text-[11px] font-bold text-amber-900 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800/60 px-2 py-0.5 rounded flex items-center gap-1">
+        <span className="text-xs font-bold text-amber-900 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800/60 px-2 py-0.5 rounded flex items-center gap-1">
           <Clock className="h-3 w-3 text-amber-600 dark:text-amber-400" />
           <span>Due soon ({diffMinutes}m)</span>
         </span>
       );
     }
     return (
-      <span className="text-[11px] font-semibold text-[#0e4a5c] dark:text-[#38bdf8] bg-[#e3f4f1] dark:bg-[rgba(14,74,92,0.4)] border border-teal-200 dark:border-[#1e3845] px-2 py-0.5 rounded flex items-center gap-1">
+      <span className="text-xs font-semibold text-[#0e4a5c] dark:text-[#38bdf8] bg-[#e3f4f1] dark:bg-[rgba(14,74,92,0.4)] border border-teal-200 dark:border-[#1e3845] px-2 py-0.5 rounded flex items-center gap-1">
         <Clock className="h-3 w-3 text-teal-700 dark:text-[#38bdf8]" />
-        <span>Target: {dueDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+        <span>Target: {formatShortDateTime(t.slaDueAt)}</span>
       </span>
     );
   };
@@ -237,14 +238,15 @@ export const AgentQueuePage: React.FC = () => {
         </div>
 
         {/* Queue Selector */}
-        <div className="flex items-center gap-2">
-          <label className="text-xs font-bold text-[#0d2836] dark:text-slate-200 uppercase tracking-wider">
+        <div className="flex flex-wrap items-center gap-2">
+          <label htmlFor="agent-queue-selector" className="text-xs font-bold text-[#0d2836] dark:text-slate-200 uppercase tracking-wider">
             Queue:
           </label>
           <select
+            id="agent-queue-selector"
             value={selectedQueueId}
             onChange={(e) => setSelectedQueueId(e.target.value)}
-            className="px-3 py-2 border border-teal-200 dark:border-[#1e3845] rounded-xl text-xs bg-white dark:bg-[#0d1b22] font-semibold focus:ring-1 focus:ring-[#0e4a5c] dark:focus:ring-[#38bdf8] focus:border-[#0e4a5c] dark:focus:border-[#38bdf8] text-[#0d2836] dark:text-slate-100"
+            className="w-full sm:w-auto px-3 py-2 border border-teal-200 dark:border-[#1e3845] rounded-xl text-xs bg-white dark:bg-[#0d1b22] font-semibold focus:ring-1 focus:ring-[#0e4a5c] dark:focus:ring-[#38bdf8] focus:border-[#0e4a5c] dark:focus:border-[#38bdf8] text-[#0d2836] dark:text-slate-100"
           >
             <option value="">All Assigned Queues</option>
             {queues.map((q) => (
@@ -265,19 +267,20 @@ export const AgentQueuePage: React.FC = () => {
       )}
 
       {/* Filter Tabs and Search Bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 text-xs">
-          {['ALL', 'NEW', 'ASSIGNED', 'IN_PROGRESS', 'RESOLVED', 'CLOSED'].map((st) => (
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+          {['ALL', 'NEW', 'TRIAGED', 'ASSIGNED', 'IN_PROGRESS', 'PENDING_USER', 'RESOLVED', 'CLOSED'].map((st) => (
             <button
               key={st}
+              type="button"
               onClick={() => setStatusFilter(st)}
-              className={`px-3 py-1.5 rounded-xl transition text-xs ${
+              className={`px-3 py-1.5 rounded-xl transition text-xs cursor-pointer ${
                 statusFilter === st
                   ? 'bg-[#0e4a5c] text-white font-bold shadow-2xs'
                   : 'bg-white dark:bg-[#11222b] border border-teal-200/90 dark:border-[#1e3845] text-slate-700 dark:text-slate-300 hover:text-[#0d2836] dark:hover:text-white hover:bg-[#f0f9f8] dark:hover:bg-[#162b36] font-medium'
               }`}
             >
-              {(st || '').replace(/_/g, ' ')}
+              {st === 'PENDING_USER' ? 'WAITING ON USER' : st.replace(/_/g, ' ')}
             </button>
           ))}
         </div>
@@ -287,6 +290,7 @@ export const AgentQueuePage: React.FC = () => {
           <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-400 dark:text-slate-500" />
           <input
             type="text"
+            aria-label="Search queue tickets"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Search tickets by subject, requester, or ID..."
@@ -346,13 +350,13 @@ export const AgentQueuePage: React.FC = () => {
                       <StatusBadge priority={t.priority} />
                       {renderSlaBadge(t)}
                       {t.csatRating && (
-                        <span className="text-[11px] font-bold text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 px-2 py-0.5 rounded flex items-center gap-1">
+                        <span className="text-xs font-bold text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 px-2 py-0.5 rounded flex items-center gap-1">
                           <Star className="h-3 w-3 fill-amber-400 text-amber-500" />
                           <span>CSAT: {t.csatRating}/5</span>
                         </span>
                       )}
                       {t.leaveRequestSummary && (
-                        <span className="text-[11px] font-semibold text-teal-800 dark:text-teal-300 bg-teal-50 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-800/60 px-2 py-0.5 rounded">
+                        <span className="text-xs font-semibold text-teal-800 dark:text-teal-300 bg-teal-50 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-800/60 px-2 py-0.5 rounded">
                           Linked: {t.leaveRequestSummary}
                         </span>
                       )}
@@ -380,7 +384,7 @@ export const AgentQueuePage: React.FC = () => {
                   </div>
 
                   {/* Action buttons */}
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
                     {!isAssignedToMe && t.status !== 'RESOLVED' && t.status !== 'CLOSED' && (
                       <button
                         onClick={() => handleAssignToMe(t)}
@@ -480,7 +484,7 @@ export const AgentQueuePage: React.FC = () => {
                   </span>
                 )}
                 {activeTicket.csatRating && (
-                  <span className="text-[11px] font-bold text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 px-2 py-0.5 rounded flex items-center gap-1">
+                  <span className="text-xs font-bold text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 px-2 py-0.5 rounded flex items-center gap-1">
                     <Star className="h-3 w-3 fill-amber-400 text-amber-500" />
                     <span>Requester Rating: {activeTicket.csatRating}/5 {activeTicket.csatFeedback ? `("${activeTicket.csatFeedback}")` : ''}</span>
                   </span>
@@ -498,7 +502,7 @@ export const AgentQueuePage: React.FC = () => {
                 <div className="flex-1 text-xs">
                   <span className="font-bold text-[#0d2836] dark:text-slate-100">Linked Leave Request: </span>
                   <span className="text-[#0e4a5c] dark:text-[#38bdf8] font-semibold">{activeTicket.leaveRequestSummary}</span>
-                  <p className="text-[11px] text-[#155b6e] dark:text-teal-300 mt-0.5">
+                  <p className="text-xs text-[#155b6e] dark:text-teal-300 mt-0.5">
                     This support ticket is tied to the requester's leave schedule and records.
                   </p>
                 </div>
@@ -507,15 +511,15 @@ export const AgentQueuePage: React.FC = () => {
 
             {/* SLA & Status Management Controls */}
             {activeTicket.status !== 'RESOLVED' && activeTicket.status !== 'CLOSED' && (
-              <div className="flex items-center justify-between p-3 rounded-xl bg-[#e3f4f1]/70 dark:bg-[rgba(14,74,92,0.4)] border border-teal-200 dark:border-[#1e3845] text-xs">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 rounded-xl bg-[#e3f4f1]/70 dark:bg-[rgba(14,74,92,0.4)] border border-teal-200 dark:border-[#1e3845] text-xs">
                 <div>
                   <span className="font-bold text-[#0d2836] dark:text-slate-100 block">SLA Clock State:</span>
-                  <span className={`text-[11px] font-semibold ${
+                  <span className={`text-xs font-semibold ${
                     activeTicket.status === 'PENDING_USER' ? 'text-amber-800 dark:text-amber-300' : 'text-[#0e4a5c] dark:text-[#38bdf8]'
                   }`}>
                     {activeTicket.status === 'PENDING_USER'
                       ? 'Paused waiting for requester input'
-                      : `Active (Target: ${activeTicket.slaDueAt ? new Date(activeTicket.slaDueAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'N/A'})`}
+                      : `Active (Target: ${activeTicket.slaDueAt ? formatShortDateTime(activeTicket.slaDueAt) : 'N/A'})`}
                   </span>
                 </div>
                 <button
@@ -546,7 +550,7 @@ export const AgentQueuePage: React.FC = () => {
                     >
                       <div className="flex items-center gap-2 truncate">
                         <span className="font-semibold text-slate-800 dark:text-slate-200 truncate">{att.fileName}</span>
-                        <span className="text-[10px] text-slate-400 dark:text-slate-500">
+                        <span className="text-xs text-slate-400 dark:text-slate-500">
                           ({Math.round(att.fileSizeBytes / 1024)} KB)
                         </span>
                       </div>
@@ -588,13 +592,13 @@ export const AgentQueuePage: React.FC = () => {
                           <span className="flex items-center gap-1.5">
                             {c.authorName}
                             {isInternal && (
-                              <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] bg-amber-200 dark:bg-amber-900/60 text-amber-900 dark:text-amber-200 font-bold uppercase">
+                              <span className="inline-flex items-center px-1.5 py-0.5 rounded text-xs bg-amber-200 dark:bg-amber-900/60 text-amber-900 dark:text-amber-200 font-bold uppercase">
                                 Internal Note
                               </span>
                             )}
                           </span>
-                          <span className="text-[10px] text-slate-400 dark:text-slate-500">
-                            {new Date(c.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                          <span className="text-xs text-slate-400 dark:text-slate-500">
+                            {formatShortDateTime(c.createdAt)}
                           </span>
                         </div>
                         <p className="whitespace-pre-wrap">{c.content}</p>
@@ -607,11 +611,12 @@ export const AgentQueuePage: React.FC = () => {
               {/* Add Comment Form */}
               <form onSubmit={handleAddComment} className="pt-2 space-y-2 border-t border-teal-100 dark:border-[#1e3845]">
                 {cannedResponses.length > 0 && (
-                  <div className="flex items-center justify-between pb-1">
-                    <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
-                      <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">MACRO</span> Canned Response:
-                    </span>
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+                    <label htmlFor="canned-response-select" className="text-xs font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
+                      <span className="font-mono text-xs font-bold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">MACRO</span> Canned Response:
+                    </label>
                     <select
+                      id="canned-response-select"
                       onChange={(e) => {
                         if (e.target.value) {
                           setCommentText((prev) => (prev ? `${prev}\n${e.target.value}` : e.target.value));

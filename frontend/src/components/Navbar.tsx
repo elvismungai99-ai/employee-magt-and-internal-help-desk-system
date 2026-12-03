@@ -44,7 +44,7 @@ export const Navbar: React.FC = () => {
                 <span className="font-bold text-[#0d2836] text-sm tracking-tight leading-none group-hover:text-[#0e4a5c] transition">
                   Employee Management
                 </span>
-                <span className="text-[11px] text-teal-800 font-medium tracking-normal mt-0.5">
+                <span className="text-xs text-teal-800 font-medium tracking-normal mt-0.5">
                   Internal Help Desk
                 </span>
               </div>
@@ -96,7 +96,7 @@ export const Navbar: React.FC = () => {
                     <span className="text-xs text-slate-500 font-mono">
                       {user.employeeCode}
                     </span>
-                    <span className="text-[10px] bg-[#e3f4f1] text-[#0e4a5c] px-2 py-0.5 rounded font-semibold border border-teal-200/80">
+                    <span className="text-xs bg-[#e3f4f1] text-[#0e4a5c] px-2 py-0.5 rounded font-semibold border border-teal-200/80">
                       {(typeof roles?.[0] === 'string' ? roles[0] : (roles?.[0] as any)?.name || 'EMPLOYEE').replace('ROLE_', '')}
                     </span>
                   </div>
@@ -107,9 +107,11 @@ export const Navbar: React.FC = () => {
                 </div>
 
                 <button
+                  type="button"
                   onClick={handleLogout}
                   className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-md transition cursor-pointer"
                   title="Sign out"
+                  aria-label="Sign out"
                 >
                   <LogOut className="w-4 h-4" />
                 </button>

@@ -2,6 +2,8 @@ import { apiClient } from './client';
 import { 
   ApiResponse, 
   CreateTicketDto, 
+  QueueMember,
+  SlaPolicy,
   SupportQueue, 
   Ticket, 
   TicketAttachment,
@@ -120,6 +122,64 @@ export const helpdeskApi = {
       rating,
       feedback,
     });
+    return res.data.data;
+  },
+
+  createQueue: async (payload: { name: string; description?: string; emailAlias?: string }): Promise<SupportQueue> => {
+    const res = await apiClient.post<ApiResponse<SupportQueue>>('/api/helpdesk/queues', payload);
+    return res.data.data;
+  },
+
+  getQueueMembers: async (queueId: string): Promise<QueueMember[]> => {
+    const res = await apiClient.get<ApiResponse<QueueMember[]>>(`/api/helpdesk/queues/${queueId}/members`);
+    return Array.isArray(res.data?.data) ? res.data.data : [];
+  },
+
+  addQueueMember: async (queueId: string, agentUserId: string): Promise<QueueMember> => {
+    const res = await apiClient.post<ApiResponse<QueueMember>>(`/api/helpdesk/queues/${queueId}/members`, { agentUserId });
+    return res.data.data;
+  },
+
+  removeQueueMember: async (queueId: string, agentUserId: string): Promise<void> => {
+    await apiClient.delete(`/api/helpdesk/queues/${queueId}/members/${agentUserId}`);
+  },
+
+  createCategory: async (payload: {
+    name: string;
+    code: string;
+    description?: string;
+    defaultPriority: string;
+    defaultQueueId?: string;
+  }): Promise<TicketCategory> => {
+    const res = await apiClient.post<ApiResponse<TicketCategory>>('/api/helpdesk/categories', payload);
+    return res.data.data;
+  },
+
+  getSlaPolicies: async (): Promise<SlaPolicy[]> => {
+    const res = await apiClient.get<ApiResponse<SlaPolicy[]>>('/api/helpdesk/sla-policies');
+    return Array.isArray(res.data?.data) ? res.data.data : [];
+  },
+
+  createSlaPolicy: async (payload: {
+    name: string;
+    priority: string;
+    firstResponseTargetMinutes: number;
+    resolutionTargetMinutes: number;
+  }): Promise<SlaPolicy> => {
+    const res = await apiClient.post<ApiResponse<SlaPolicy>>('/api/helpdesk/sla-policies', payload);
+    return res.data.data;
+  },
+
+  updateSlaPolicy: async (
+    id: string,
+    payload: {
+      name: string;
+      priority: string;
+      firstResponseTargetMinutes: number;
+      resolutionTargetMinutes: number;
+    }
+  ): Promise<SlaPolicy> => {
+    const res = await apiClient.put<ApiResponse<SlaPolicy>>(`/api/helpdesk/sla-policies/${id}`, payload);
     return res.data.data;
   },
 };

@@ -18,6 +18,7 @@ export const RegisterPage: React.FC = () => {
     password: '',
     phone: '',
     jobTitle: '',
+    gender: '',
     departmentId: '',
     role: 'EMPLOYEE',
   });
@@ -100,6 +101,7 @@ export const RegisterPage: React.FC = () => {
         password: formData.password,
         phone: formData.phone || undefined,
         jobTitle: formData.jobTitle || undefined,
+        gender: formData.gender || undefined,
         departmentId: formData.departmentId || undefined,
         role: formData.role,
       }, rememberMe);
@@ -210,11 +212,11 @@ export const RegisterPage: React.FC = () => {
                 <div className="space-y-1">
                   <div className="flex items-center gap-2 flex-wrap">
                     <span className="font-bold text-xs text-[#0d2836]">Default Role: HR Administrator</span>
-                    <span className="px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200">
+                    <span className="px-2 py-0.5 text-xs font-bold uppercase tracking-wide rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200">
                       Auto-Activated
                     </span>
                   </div>
-                  <p className="text-[11px] text-slate-600 leading-relaxed">
+                  <p className="text-xs text-slate-600 leading-relaxed">
                     As the first user registering on this system, your account will be automatically assigned the{' '}
                     <strong className="text-[#0d2836]">HR_ADMIN</strong> role with immediate access to manage employees,
                     approvals, leave policies, and help desk administration.
@@ -249,7 +251,7 @@ export const RegisterPage: React.FC = () => {
                             {isSelected && <span className="w-1 h-1 rounded-full bg-white" />}
                           </span>
                         </div>
-                        <p className="text-[11px] text-slate-600 mt-1.5 leading-snug">{r.desc}</p>
+                        <p className="text-xs text-slate-600 mt-1.5 leading-snug">{r.desc}</p>
                       </div>
                     );
                   })}
@@ -374,19 +376,39 @@ export const RegisterPage: React.FC = () => {
               </div>
             </div>
 
-            {/* Phone */}
-            <div>
-              <label className="block text-xs font-semibold text-slate-900 mb-1">
-                Phone Number
-              </label>
-              <input
-                type="tel"
-                name="phone"
-                value={formData.phone}
-                onChange={handleChange}
-                placeholder="+254 700 000 000"
-                className="block w-full px-3.5 py-2 border border-blue-200 rounded-lg text-sm text-slate-950 placeholder:text-slate-400 focus:outline-hidden focus:ring-1 focus:ring-slate-950 focus:border-slate-950 bg-white"
-              />
+            {/* Phone & Profile Eligibility */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-900 mb-1">
+                  Phone Number
+                </label>
+                <input
+                  type="tel"
+                  name="phone"
+                  value={formData.phone}
+                  onChange={handleChange}
+                  placeholder="+254 700 000 000"
+                  className="block w-full px-3.5 py-2 border border-blue-200 rounded-lg text-sm text-slate-950 placeholder:text-slate-400 focus:outline-hidden focus:ring-1 focus:ring-slate-950 focus:border-slate-950 bg-white"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="regGender" className="block text-xs font-semibold text-slate-900 mb-1">
+                  Leave Eligibility Profile
+                </label>
+                <select
+                  id="regGender"
+                  name="gender"
+                  value={formData.gender}
+                  onChange={handleChange}
+                  className="block w-full px-3 py-2 border border-blue-200 rounded-lg text-sm text-slate-950 focus:outline-hidden focus:ring-1 focus:ring-slate-950 focus:border-slate-950 bg-white"
+                >
+                  <option value="">Prefer not to specify</option>
+                  <option value="FEMALE">Female (Maternity eligibility)</option>
+                  <option value="MALE">Male (Paternity eligibility)</option>
+                  <option value="OTHER">Other</option>
+                </select>
+              </div>
             </div>
 
             <div className="flex items-center pt-1">

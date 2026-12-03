@@ -5,12 +5,14 @@ import { ThemeProvider } from './context/ThemeContext';
 import { ProtectedRoute } from './components/ProtectedRoute';
 import { LoginPage } from './pages/LoginPage';
 import { RegisterPage } from './pages/RegisterPage';
+import { ForgotPasswordPage } from './pages/ForgotPasswordPage';
 import { TeamHubLayout } from './components/TeamHubLayout';
 
 const DashboardPage = lazy(() => import('./pages/DashboardPage').then((m) => ({ default: m.DashboardPage })));
 const LeavePortalPage = lazy(() => import('./pages/LeavePortalPage').then((m) => ({ default: m.LeavePortalPage })));
 const ManagerApprovalsPage = lazy(() => import('./pages/ManagerApprovalsPage').then((m) => ({ default: m.ManagerApprovalsPage })));
 const HelpDeskPage = lazy(() => import('./pages/HelpDeskPage').then((m) => ({ default: m.HelpDeskPage })));
+const KnowledgeBasePage = lazy(() => import('./pages/KnowledgeBasePage').then((m) => ({ default: m.KnowledgeBasePage })));
 const AgentQueuePage = lazy(() => import('./pages/AgentQueuePage').then((m) => ({ default: m.AgentQueuePage })));
 const AdminDashboardPage = lazy(() => import('./pages/AdminDashboardPage').then((m) => ({ default: m.AdminDashboardPage })));
 
@@ -42,6 +44,7 @@ export default function App() {
           {/* Public Authentication Routes */}
           <Route path="/login" element={<LoginPage />} />
           <Route path="/register" element={<RegisterPage />} />
+          <Route path="/forgot-password" element={<ForgotPasswordPage />} />
 
           {/* Authenticated Application Home & Landing Page */}
           <Route
@@ -76,6 +79,17 @@ export default function App() {
               <ProtectedRoute>
                 <AppLayout>
                   <HelpDeskPage />
+                </AppLayout>
+              </ProtectedRoute>
+            }
+          />
+
+          <Route
+            path="/knowledge-base"
+            element={
+              <ProtectedRoute>
+                <AppLayout>
+                  <KnowledgeBasePage />
                 </AppLayout>
               </ProtectedRoute>
             }

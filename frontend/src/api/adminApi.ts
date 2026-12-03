@@ -2,6 +2,7 @@ import { apiClient } from './client';
 import { 
   AccrualRunResult, 
   ApiResponse, 
+  Department,
   EventOutboxItem, 
   PageResponse, 
   SlaMonitorRunResult, 
@@ -60,10 +61,11 @@ export const adminApi = {
     return res.data.data;
   },
 
-  approveUser: async (id: string, managerId?: string, departmentId?: string): Promise<UserProfile> => {
+  approveUser: async (id: string, managerId?: string, departmentId?: string, queueIds?: string[]): Promise<UserProfile> => {
     const res = await apiClient.post<ApiResponse<UserProfile>>(`/api/identity/users/${id}/approve`, {
       managerId,
       departmentId,
+      queueIds: queueIds && queueIds.length > 0 ? queueIds : undefined,
     });
     return res.data.data;
   },
@@ -138,6 +140,62 @@ export const adminApi = {
     query.append('page', String(params?.page ?? 0));
     query.append('size', String(params?.size ?? 20));
     const res = await apiClient.get<ApiResponse<PageResponse<AuditLogItem>>>(`/api/admin/audit-logs?${query.toString()}`);
+    return res.data.data;
+  },
+
+  createUser: async (payload: {
+    firstName: string;
+    lastName: string;
+    email: string;
+    password: string;
+    employeeCode?: string;
+    departmentId?: string;
+    jobTitle?: string;
+    phone?: string;
+    gender?: string;
+    roleName: string;
+    managerId?: string;
+    queueIds?: string[];
+  }): Promise<UserProfile> => {
+    const res = await apiClient.post<ApiResponse<UserProfile>>('/api/identity/users', payload);
+    return res.data.data;
+  },
+
+  updateUser: async (
+    id: string,
+    payload: {
+      firstName?: string;
+      lastName?: string;
+      jobTitle?: string;
+      phone?: string;
+      gender?: string;
+      departmentId?: string;
+      clearDepartment?: boolean;
+      roleName?: string;
+      roleNames?: string[];
+    }
+  ): Promise<UserProfile> => {
+    const res = await apiClient.put<ApiResponse<UserProfile>>(`/api/identity/users/${id}`, payload);
+    return res.data.data;
+  },
+
+  deactivateUser: async (id: string): Promise<UserProfile> => {
+    const res = await apiClient.post<ApiResponse<UserProfile>>(`/api/identity/users/${id}/deactivate`, {});
+    return res.data.data;
+  },
+
+  getDepartments: async (): Promise<Department[]> => {
+    const res = await apiClient.get<ApiResponse<Department[]>>('/api/identity/departments');
+    return Array.isArray(res.data?.data) ? res.data.data : [];
+  },
+
+  createDepartment: async (payload: { name: string; code: string; managerId?: string }): Promise<Department> => {
+    const res = await apiClient.post<ApiResponse<Department>>('/api/identity/departments', payload);
+    return res.data.data;
+  },
+
+  updateDepartment: async (id: string, payload: { name: string; code: string; managerId?: string }): Promise<Department> => {
+    const res = await apiClient.put<ApiResponse<Department>>(`/api/identity/departments/${id}`, payload);
     return res.data.data;
   },
 };

@@ -16,6 +16,9 @@ public class LeaveTypeService {
 
     private final LeaveTypeRepository leaveTypeRepository;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.leavemgt.platform.service.AuditLogService auditLogService;
+
     public LeaveTypeService(LeaveTypeRepository leaveTypeRepository) {
         this.leaveTypeRepository = leaveTypeRepository;
     }
@@ -43,16 +46,29 @@ public class LeaveTypeService {
             throw new IllegalArgumentException("Leave type name already exists: " + request.getName());
         }
 
+        String normalizedEligibleGender = request.getEligibleGender() != null && !request.getEligibleGender().isBlank()
+                ? request.getEligibleGender().trim().toUpperCase()
+                : null;
+        if (normalizedEligibleGender != null && !"FEMALE".equals(normalizedEligibleGender) && !"MALE".equals(normalizedEligibleGender)) {
+            throw new IllegalArgumentException("eligibleGender must be FEMALE or MALE when specified");
+        }
+
         LeaveType leaveType = LeaveType.builder()
                 .name(request.getName().trim())
                 .code(request.getCode().toUpperCase().trim())
                 .description(request.getDescription())
                 .isPaid(request.getIsPaid() != null ? request.getIsPaid() : true)
                 .requiresAttachment(request.getRequiresAttachment() != null ? request.getRequiresAttachment() : false)
+                .isEncashable(request.getIsEncashable() != null ? request.getIsEncashable() : false)
+                .eligibleGender(normalizedEligibleGender)
                 .isActive(true)
                 .build();
 
         LeaveType saved = leaveTypeRepository.save(leaveType);
+        if (auditLogService != null) {
+            auditLogService.log(null, "HR_ADMIN", "LEAVE_TYPE_CREATED", "LEAVE_TYPE", saved.getId().toString(),
+                    "Created leave type " + saved.getName() + " (" + saved.getCode() + ")", null);
+        }
         return mapToDto(saved);
     }
 
@@ -62,6 +78,10 @@ public class LeaveTypeService {
                 .orElseThrow(() -> new IllegalArgumentException("Leave type not found with ID: " + id));
         leaveType.setIsActive(false);
         LeaveType saved = leaveTypeRepository.save(leaveType);
+        if (auditLogService != null) {
+            auditLogService.log(null, "HR_ADMIN", "LEAVE_TYPE_DEACTIVATED", "LEAVE_TYPE", saved.getId().toString(),
+                    "Deactivated leave type " + saved.getName() + " (" + saved.getCode() + ")", null);
+        }
         return mapToDto(saved);
     }
 
@@ -73,6 +93,8 @@ public class LeaveTypeService {
                 .description(lt.getDescription())
                 .isPaid(lt.getIsPaid())
                 .requiresAttachment(lt.getRequiresAttachment())
+                .isEncashable(Boolean.TRUE.equals(lt.getIsEncashable()))
+                .eligibleGender(lt.getEligibleGender())
                 .isActive(lt.getIsActive())
                 .build();
     }

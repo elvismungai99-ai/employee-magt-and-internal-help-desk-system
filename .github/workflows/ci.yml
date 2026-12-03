@@ -8,8 +8,23 @@ on:
 
 jobs:
   backend-verify:
-    name: Backend Compile & Security Unit Tests (Java 21 LTS)
+    name: Backend Compile & Full Test Suite (Java 21 LTS + PostgreSQL 16)
     runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: leave_mgt_db
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci_postgres_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d leave_mgt_db"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
 
     steps:
       - name: Checkout Repository
@@ -22,9 +37,20 @@ jobs:
           distribution: 'temurin'
           cache: maven
 
-      - name: Compile Backend & Run Security / Resilience Unit Tests
+      - name: Initialize PostgreSQL Schema & Extensions
+        env:
+          PGPASSWORD: ci_postgres_password
+        run: |
+          psql -h 127.0.0.1 -U postgres -d leave_mgt_db -c "CREATE EXTENSION IF NOT EXISTS btree_gist;"
+          psql -h 127.0.0.1 -U postgres -d leave_mgt_db -f backend/src/main/resources/schema.sql
+
+      - name: Compile Backend & Run Full Test Suite
         working-directory: ./backend
-        run: ./mvnw -B clean test-compile test -Dtest=AuthLoginResilienceTest
+        env:
+          DB_URL: jdbc:postgresql://127.0.0.1:5432/leave_mgt_db?currentSchema=identity,leave,public
+          DB_USERNAME: postgres
+          DB_PASSWORD: ci_postgres_password
+        run: ./mvnw -B clean test
 
   frontend-verify:
     name: Frontend Type-Check, Audit & Production Bundle

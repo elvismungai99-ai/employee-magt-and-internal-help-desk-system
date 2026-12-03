@@ -71,6 +71,15 @@ public class LeaveRequest {
     @Column(name = "document_name", length = 255)
     private String documentName;
 
+    @Column(name = "document_type", length = 100)
+    private String documentType;
+
+    @Column(name = "document_number", length = 100)
+    private String documentNumber;
+
+    @Column(name = "medical_cert_issue_date")
+    private LocalDate medicalCertIssueDate;
+
     @Builder.Default
     @OneToMany(mappedBy = "leaveRequest", cascade = CascadeType.ALL, orphanRemoval = true, fetch = FetchType.LAZY)
     private List<LeaveApproval> approvals = new ArrayList<>();

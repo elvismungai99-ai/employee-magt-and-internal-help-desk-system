@@ -19,6 +19,7 @@ import com.leavemgt.leave.dto.SubmitEncashmentRequest;
 import com.leavemgt.leave.dto.SubmitLeaveRequest;
 import com.leavemgt.leave.entity.*;
 import com.leavemgt.leave.repository.*;
+import com.leavemgt.leave.service.HolidayService;
 import com.leavemgt.leave.service.LeaveBalanceService;
 import com.leavemgt.platform.repository.NotificationRepository;
 import org.junit.jupiter.api.*;
@@ -91,6 +92,9 @@ class Phase4LeaveApprovalIntegrationTest {
     @Autowired
     private LeaveBalanceService leaveBalanceService;
 
+    @Autowired
+    private HolidayService holidayService;
+
     private String hrAdminToken;
     private UUID hrAdminId;
 
@@ -111,6 +115,49 @@ class Phase4LeaveApprovalIntegrationTest {
 
     private UUID testRequestId1;
     private UUID testRequestId2;
+    private LocalDate test1Start;
+    private LocalDate test2Start;
+    private LocalDate emp2Start;
+
+    private LocalDate findWorkingMonToWed(LocalDate searchFrom) {
+        LocalDate candidate = searchFrom.with(TemporalAdjusters.nextOrSame(DayOfWeek.MONDAY));
+        while (true) {
+            LocalDate tue = candidate.plusDays(1);
+            LocalDate wed = candidate.plusDays(2);
+            if (candidate.getYear() == wed.getYear()
+                    && holidayService.isWorkingDay(candidate)
+                    && holidayService.isWorkingDay(tue)
+                    && holidayService.isWorkingDay(wed)) {
+                return candidate;
+            }
+            candidate = candidate.plusWeeks(1);
+        }
+    }
+
+    private LocalDate findWorkingFriToMon(LocalDate searchFrom, int requiredYear) {
+        LocalDate candidate = searchFrom.with(TemporalAdjusters.nextOrSame(DayOfWeek.FRIDAY));
+        while (true) {
+            LocalDate mon = candidate.plusDays(3);
+            if (candidate.getYear() == mon.getYear()
+                    && (requiredYear <= 0 || candidate.getYear() == requiredYear)
+                    && holidayService.isWorkingDay(candidate)
+                    && holidayService.isWorkingDay(mon)) {
+                return candidate;
+            }
+            candidate = candidate.plusWeeks(1);
+            if (requiredYear > 0 && candidate.getYear() > requiredYear) {
+                return findWorkingFriToMon(searchFrom, 0);
+            }
+        }
+    }
+
+    private LocalDate findSingleWorkingWeekday(LocalDate searchFrom) {
+        LocalDate candidate = searchFrom;
+        while (!holidayService.isWorkingDay(candidate)) {
+            candidate = candidate.plusDays(1);
+        }
+        return candidate;
+    }
 
     @BeforeAll
     void setupTestData() throws Exception {
@@ -160,37 +207,36 @@ class Phase4LeaveApprovalIntegrationTest {
                         .content(objectMapper.writeValueAsString(assign2)))
                 .andExpect(status().isOk());
 
-        // 5. Initialize leave balances for Employee 1 & 2
-        User emp1User = userRepository.findById(employee1Id).orElseThrow();
-        leaveBalanceService.initializeBalancesForUser(emp1User, currentYear);
-
-        User emp2User = userRepository.findById(employee2Id).orElseThrow();
-        leaveBalanceService.initializeBalancesForUser(emp2User, currentYear);
-
+        // 5. Initialize leave balances for Employee 1 & 2 across currentYear and currentYear + 1
         LeaveType annualType = leaveTypeRepository.findByCode("ANNUAL").orElseThrow();
         annualLeaveTypeId = annualType.getId();
 
-        // Credit initial accrued days so employees have available balance to request leave
-        LeaveBalance bal1 = leaveBalanceRepository.findByUserIdAndLeaveTypeIdAndYear(employee1Id, annualLeaveTypeId, currentYear).orElseThrow();
-        bal1.setAccruedDays(new BigDecimal("20.00"));
-        leaveBalanceRepository.save(bal1);
+        User emp1User = userRepository.findById(employee1Id).orElseThrow();
+        User emp2User = userRepository.findById(employee2Id).orElseThrow();
+        for (int yr : List.of(currentYear, currentYear + 1)) {
+            leaveBalanceService.initializeBalancesForUser(emp1User, yr);
+            leaveBalanceService.initializeBalancesForUser(emp2User, yr);
 
-        LeaveBalance bal2 = leaveBalanceRepository.findByUserIdAndLeaveTypeIdAndYear(employee2Id, annualLeaveTypeId, currentYear).orElseThrow();
-        bal2.setAccruedDays(new BigDecimal("20.00"));
-        leaveBalanceRepository.save(bal2);
+            LeaveBalance bal1 = leaveBalanceRepository.findByUserIdAndLeaveTypeIdAndYear(employee1Id, annualLeaveTypeId, yr).orElseThrow();
+            bal1.setAccruedDays(new BigDecimal("20.00"));
+            leaveBalanceRepository.save(bal1);
+
+            LeaveBalance bal2 = leaveBalanceRepository.findByUserIdAndLeaveTypeIdAndYear(employee2Id, annualLeaveTypeId, yr).orElseThrow();
+            bal2.setAccruedDays(new BigDecimal("20.00"));
+            leaveBalanceRepository.save(bal2);
+        }
     }
 
     @Test
     @Order(1)
     @DisplayName("1. Submit leave request: places hold on pending_days and routes to direct line manager")
     void testSubmitLeaveRequest_HoldsPendingDaysAndRoutesToLineManager() throws Exception {
-        // Monday next week
-        LocalDate nextMon = LocalDate.now().plusWeeks(1).with(TemporalAdjusters.nextOrSame(DayOfWeek.MONDAY));
-        LocalDate nextWed = nextMon.plusDays(2); // Mon, Tue, Wed = 3 working days
+        test1Start = findWorkingMonToWed(LocalDate.now().plusDays(1));
+        LocalDate nextWed = test1Start.plusDays(2); // Mon, Tue, Wed = 3 working days
 
         SubmitLeaveRequest req = SubmitLeaveRequest.builder()
                 .leaveTypeId(annualLeaveTypeId)
-                .startDate(nextMon)
+                .startDate(test1Start)
                 .endDate(nextWed)
                 .reason("Vacation trip")
                 .build();
@@ -212,7 +258,7 @@ class Phase4LeaveApprovalIntegrationTest {
         testRequestId1 = UUID.fromString(json.path("data").path("id").asText());
 
         // Verify balance pending hold: pending_days == 3.00, used_days == 0.00
-        LeaveBalance bal = leaveBalanceRepository.findByUserIdAndLeaveTypeIdAndYear(employee1Id, annualLeaveTypeId, currentYear).orElseThrow();
+        LeaveBalance bal = leaveBalanceRepository.findByUserIdAndLeaveTypeIdAndYear(employee1Id, annualLeaveTypeId, test1Start.getYear()).orElseThrow();
         assertThat(bal.getPendingDays()).isEqualByComparingTo(new BigDecimal("3.00"));
         assertThat(bal.getUsedDays()).isEqualByComparingTo(new BigDecimal("0.00"));
     }
@@ -221,13 +267,12 @@ class Phase4LeaveApprovalIntegrationTest {
     @Order(2)
     @DisplayName("2. Weekend exclusion: Friday to Monday spans 4 calendar days but exactly 2 working days")
     void testWeekendExclusion_CountsOnlyWorkingDays() throws Exception {
-        // Friday next week + 1
-        LocalDate nextFri = LocalDate.now().plusWeeks(2).with(TemporalAdjusters.nextOrSame(DayOfWeek.FRIDAY));
-        LocalDate followingMon = nextFri.plusDays(3); // Sat & Sun excluded -> Fri + Mon = 2 days
+        test2Start = findWorkingFriToMon(test1Start.plusDays(4), test1Start.getYear());
+        LocalDate followingMon = test2Start.plusDays(3); // Sat & Sun excluded -> Fri + Mon = 2 days
 
         SubmitLeaveRequest req = SubmitLeaveRequest.builder()
                 .leaveTypeId(annualLeaveTypeId)
-                .startDate(nextFri)
+                .startDate(test2Start)
                 .endDate(followingMon)
                 .reason("Long weekend")
                 .build();
@@ -245,7 +290,7 @@ class Phase4LeaveApprovalIntegrationTest {
         testRequestId2 = UUID.fromString(json.path("data").path("id").asText());
 
         // Balance pending should now be 3.00 + 2.00 = 5.00
-        LeaveBalance bal = leaveBalanceRepository.findByUserIdAndLeaveTypeIdAndYear(employee1Id, annualLeaveTypeId, currentYear).orElseThrow();
+        LeaveBalance bal = leaveBalanceRepository.findByUserIdAndLeaveTypeIdAndYear(employee1Id, annualLeaveTypeId, test1Start.getYear()).orElseThrow();
         assertThat(bal.getPendingDays()).isEqualByComparingTo(new BigDecimal("5.00"));
     }
 
@@ -296,10 +341,9 @@ class Phase4LeaveApprovalIntegrationTest {
     @Order(5)
     @DisplayName("5. Overlap validation: Overlapping active or pending request rejected with HTTP 400")
     void testOverlapValidation_Rejected() throws Exception {
-        // testRequestId1 was next week Monday to Wednesday. Attempt Tuesday to Thursday.
-        LocalDate nextMon = LocalDate.now().plusWeeks(1).with(TemporalAdjusters.nextOrSame(DayOfWeek.MONDAY));
-        LocalDate nextTue = nextMon.plusDays(1);
-        LocalDate nextThu = nextMon.plusDays(3);
+        // testRequestId1 was test1Start to test1Start+2. Attempt +1 to +3.
+        LocalDate nextTue = test1Start.plusDays(1);
+        LocalDate nextThu = test1Start.plusDays(3);
 
         SubmitLeaveRequest req = SubmitLeaveRequest.builder()
                 .leaveTypeId(annualLeaveTypeId)
@@ -370,7 +414,7 @@ class Phase4LeaveApprovalIntegrationTest {
                 .andExpect(jsonPath("$.data.approvals[0].comments").value("Approved. Enjoy your holiday!"));
 
         // Check balance: pending decremented from 5.00 to 2.00, used incremented from 0.00 to 3.00
-        LeaveBalance bal = leaveBalanceRepository.findByUserIdAndLeaveTypeIdAndYear(employee1Id, annualLeaveTypeId, currentYear).orElseThrow();
+        LeaveBalance bal = leaveBalanceRepository.findByUserIdAndLeaveTypeIdAndYear(employee1Id, annualLeaveTypeId, test1Start.getYear()).orElseThrow();
         assertThat(bal.getPendingDays()).isEqualByComparingTo(new BigDecimal("2.00"));
         assertThat(bal.getUsedDays()).isEqualByComparingTo(new BigDecimal("3.00"));
 
@@ -412,7 +456,7 @@ class Phase4LeaveApprovalIntegrationTest {
                 .andExpect(jsonPath("$.data.approvals[0].status").value("REJECTED"));
 
         // Check balance: pending was 2.00, now releases back to 0.00; used remains 3.00
-        LeaveBalance bal = leaveBalanceRepository.findByUserIdAndLeaveTypeIdAndYear(employee1Id, annualLeaveTypeId, currentYear).orElseThrow();
+        LeaveBalance bal = leaveBalanceRepository.findByUserIdAndLeaveTypeIdAndYear(employee1Id, annualLeaveTypeId, test1Start.getYear()).orElseThrow();
         assertThat(bal.getPendingDays()).isEqualByComparingTo(new BigDecimal("0.00"));
         assertThat(bal.getUsedDays()).isEqualByComparingTo(new BigDecimal("3.00"));
     }
@@ -421,8 +465,8 @@ class Phase4LeaveApprovalIntegrationTest {
     @Order(11)
     @DisplayName("11. Self-service cancellation: Employee cancels own pending request and pending_days is released")
     void testSelfServiceCancellation_Success() throws Exception {
-        // Employee 1 submits a 1-day request
-        LocalDate futureMon = LocalDate.now().plusWeeks(4).with(TemporalAdjusters.nextOrSame(DayOfWeek.MONDAY));
+        // Employee 1 submits a 1-day request after test2Start+3
+        LocalDate futureMon = findSingleWorkingWeekday(test2Start.plusDays(5));
         SubmitLeaveRequest req = SubmitLeaveRequest.builder()
                 .leaveTypeId(annualLeaveTypeId)
                 .startDate(futureMon)
@@ -441,7 +485,7 @@ class Phase4LeaveApprovalIntegrationTest {
         UUID cancelRequestId = UUID.fromString(json.path("data").path("id").asText());
 
         // Balance pending is 1.00
-        LeaveBalance bal = leaveBalanceRepository.findByUserIdAndLeaveTypeIdAndYear(employee1Id, annualLeaveTypeId, currentYear).orElseThrow();
+        LeaveBalance bal = leaveBalanceRepository.findByUserIdAndLeaveTypeIdAndYear(employee1Id, annualLeaveTypeId, futureMon.getYear()).orElseThrow();
         assertThat(bal.getPendingDays()).isEqualByComparingTo(new BigDecimal("1.00"));
 
         // Employee 2 cannot cancel Employee 1's request
@@ -456,7 +500,7 @@ class Phase4LeaveApprovalIntegrationTest {
                 .andExpect(jsonPath("$.data.status").value("CANCELLED"));
 
         // Balance pending released to 0.00
-        bal = leaveBalanceRepository.findByUserIdAndLeaveTypeIdAndYear(employee1Id, annualLeaveTypeId, currentYear).orElseThrow();
+        bal = leaveBalanceRepository.findByUserIdAndLeaveTypeIdAndYear(employee1Id, annualLeaveTypeId, futureMon.getYear()).orElseThrow();
         assertThat(bal.getPendingDays()).isEqualByComparingTo(new BigDecimal("0.00"));
     }
 
@@ -464,12 +508,12 @@ class Phase4LeaveApprovalIntegrationTest {
     @Order(12)
     @DisplayName("12. HR Admin override: Can approve on behalf of manager with explicit audit")
     void testHrAdminOverride_Approval() throws Exception {
-        // Employee 2 submits leave routed to Manager 2
-        LocalDate nextMon = LocalDate.now().plusWeeks(3).with(TemporalAdjusters.nextOrSame(DayOfWeek.MONDAY));
+        // Employee 2 submits leave routed to Manager 2 (2 working days in same year)
+        emp2Start = findWorkingMonToWed(LocalDate.now().plusDays(1));
         SubmitLeaveRequest req = SubmitLeaveRequest.builder()
                 .leaveTypeId(annualLeaveTypeId)
-                .startDate(nextMon)
-                .endDate(nextMon.plusDays(1)) // 2 days
+                .startDate(emp2Start)
+                .endDate(emp2Start.plusDays(1)) // 2 days
                 .reason("Dental appointment")
                 .build();
 
@@ -494,7 +538,7 @@ class Phase4LeaveApprovalIntegrationTest {
                 .andExpect(jsonPath("$.data.approvals[0].approverEmail").value("hr.admin@company.com"));
 
         // Employee 2 balance checked
-        LeaveBalance bal = leaveBalanceRepository.findByUserIdAndLeaveTypeIdAndYear(employee2Id, annualLeaveTypeId, currentYear).orElseThrow();
+        LeaveBalance bal = leaveBalanceRepository.findByUserIdAndLeaveTypeIdAndYear(employee2Id, annualLeaveTypeId, emp2Start.getYear()).orElseThrow();
         assertThat(bal.getUsedDays()).isEqualByComparingTo(new BigDecimal("2.00"));
     }
 
@@ -510,7 +554,7 @@ class Phase4LeaveApprovalIntegrationTest {
                 .andExpect(jsonPath("$.data[*].employeeEmail", everyItem(equalTo("p4.emp1@company.com"))));
 
         // Employee 2 submits a new pending request
-        LocalDate date = LocalDate.now().plusWeeks(5).with(TemporalAdjusters.nextOrSame(DayOfWeek.MONDAY));
+        LocalDate date = findSingleWorkingWeekday(emp2Start.plusDays(7));
         SubmitLeaveRequest req = SubmitLeaveRequest.builder()
                 .leaveTypeId(annualLeaveTypeId)
                 .startDate(date)

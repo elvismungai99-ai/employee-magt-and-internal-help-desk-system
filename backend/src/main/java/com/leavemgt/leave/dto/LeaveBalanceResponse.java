@@ -25,6 +25,7 @@ public class LeaveBalanceResponse {
     private BigDecimal usedDays;
     private BigDecimal pendingDays;
     private BigDecimal carriedOverDays;
+    private BigDecimal compOffDays;
     private BigDecimal availableDays;
     private OffsetDateTime updatedAt;
 }

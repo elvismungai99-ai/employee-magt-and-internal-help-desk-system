@@ -57,7 +57,7 @@ public class LeaveEncashmentController {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(ApiResponse.error("Unauthorized"));
         }
 
-        List<LeaveEncashmentResponse> responses = encashmentService.getPendingRequests();
+        List<LeaveEncashmentResponse> responses = encashmentService.getPendingRequests(callerId);
         return ResponseEntity.ok(ApiResponse.success(responses, "Pending leave encashment requests retrieved"));
     }
 
@@ -74,6 +74,7 @@ public class LeaveEncashmentController {
     }
 
     @PostMapping("/{id}/approve")
+    @org.springframework.security.access.prepost.PreAuthorize("hasAnyAuthority('ROLE_HR_ADMIN', 'HR_ADMIN')")
     public ResponseEntity<ApiResponse<LeaveEncashmentResponse>> approveRequest(
             @PathVariable("id") UUID id,
             @RequestBody(required = false) EncashmentDecisionRequest decision,
@@ -89,6 +90,7 @@ public class LeaveEncashmentController {
     }
 
     @PostMapping("/{id}/reject")
+    @org.springframework.security.access.prepost.PreAuthorize("hasAnyAuthority('ROLE_HR_ADMIN', 'HR_ADMIN')")
     public ResponseEntity<ApiResponse<LeaveEncashmentResponse>> rejectRequest(
             @PathVariable("id") UUID id,
             @RequestBody(required = false) EncashmentDecisionRequest decision,

@@ -118,13 +118,16 @@ public class LeaveRequestService {
         }
 
         final UUID employeeId = targetEmployeeId;
-        // 1. Validate employee
-        User employee = userRepository.findById(employeeId)
+        // 1. Acquire per-user pessimistic lock FIRST to serialize concurrent leave submissions
+        // and prevent duplicate overlapping requests across all leave types.
+        User employee = userRepository.findByIdWithLock(employeeId)
                 .orElseThrow(() -> new IllegalArgumentException("Employee not found with ID: " + employeeId));
 
         if (!"ACTIVE".equalsIgnoreCase(employee.getStatus())) {
             throw new IllegalArgumentException("Inactive employees cannot submit leave requests");
         }
+
+        String validatedAttachmentUrl = validateAndResolveAttachmentUrl(request.getAttachmentUrl(), callerId, employeeId);
 
         // 2. Validate leave type
         LeaveType leaveType = leaveTypeRepository.findById(request.getLeaveTypeId())
@@ -134,12 +137,46 @@ public class LeaveRequestService {
             throw new IllegalArgumentException("Leave type '" + leaveType.getName() + "' is inactive");
         }
 
+        // 2b. Parental leave eligibility checks (gender & conflicting parental type in same year)
+        String typeCodeUpper = leaveType.getCode() != null ? leaveType.getCode().trim().toUpperCase() : "";
+        String requiredGender = leaveType.getEligibleGender();
+        if ((requiredGender == null || requiredGender.isBlank()) && typeCodeUpper.contains("MATERNITY")) {
+            requiredGender = "FEMALE";
+        } else if ((requiredGender == null || requiredGender.isBlank()) && typeCodeUpper.contains("PATERNITY")) {
+            requiredGender = "MALE";
+        }
+        if (requiredGender != null && !requiredGender.isBlank()) {
+            String empGender = employee.getGender() != null ? employee.getGender().trim().toUpperCase() : "";
+            if (empGender.isBlank() || "UNSPECIFIED".equals(empGender)) {
+                throw new IllegalArgumentException(
+                        "Employee gender eligibility is not set on your profile for " + leaveType.getName() + ". Please ask HR Admin to update your profile.");
+            }
+            if (!requiredGender.equalsIgnoreCase(empGender)) {
+                throw new IllegalArgumentException(
+                        leaveType.getName() + " is restricted to " + requiredGender.toLowerCase() + " employees.");
+            }
+        }
+
         // 3. Validate dates
         LocalDate startDate = request.getStartDate();
         LocalDate endDate = request.getEndDate();
 
         if (startDate.isAfter(endDate)) {
             throw new IllegalArgumentException("Start date cannot be after end date");
+        }
+
+        if (typeCodeUpper.contains("MATERNITY") || typeCodeUpper.contains("PATERNITY")) {
+            int reqYear = startDate.getYear();
+            String conflictingParentalCode = typeCodeUpper.contains("MATERNITY") ? "PATERNITY" : "MATERNITY";
+            boolean hasConflictingParental = leaveRequestRepository.findAllByUserIdOrderByCreatedAtDesc(employeeId).stream()
+                    .filter(existing -> existing.getStatus() == LeaveRequestStatus.PENDING || existing.getStatus() == LeaveRequestStatus.APPROVED)
+                    .filter(existing -> existing.getStartDate() != null && existing.getStartDate().getYear() == reqYear)
+                    .anyMatch(existing -> existing.getLeaveType() != null
+                            && existing.getLeaveType().getCode() != null
+                            && existing.getLeaveType().getCode().toUpperCase().contains(conflictingParentalCode));
+            if (hasConflictingParental) {
+                throw new IllegalArgumentException("Employees cannot hold both Maternity and Paternity leave within the same calendar year");
+            }
         }
 
         boolean isRetroactivePermitted = leaveType.getName().toLowerCase().contains("sick") ||
@@ -170,7 +207,11 @@ public class LeaveRequestService {
         if (workingDays == 0) {
             throw new IllegalArgumentException("Leave request must include at least one working day (weekends and gazetted public holidays are excluded)");
         }
+        if (Boolean.TRUE.equals(leaveType.getRequiresAttachment()) && validatedAttachmentUrl == null) {
+            throw new IllegalArgumentException("A supporting document attachment is required for " + leaveType.getName());
+        }
         BigDecimal requestedDays = isHalfDay ? new BigDecimal("0.50") : BigDecimal.valueOf(workingDays);
+        Map<Integer, BigDecimal> daysByYear = splitDaysByCalendarYear(startDate, endDate, requestedDays);
 
         // Optional coverage delegate
         User delegate = null;
@@ -199,42 +240,52 @@ public class LeaveRequestService {
         }
 
         User manager = null;
-        if (!hierarchyList.isEmpty() && hierarchyList.get(0).getManager() != null) {
+        if (!hierarchyList.isEmpty() && hierarchyList.get(0).getManager() != null
+                && !hierarchyList.get(0).getManager().getId().equals(employeeId)) {
             manager = hierarchyList.get(0).getManager();
         } else {
-            // Graceful fallback to HR Admin when direct manager is unassigned
+            // Fallback to another active HR Admin, or another active Line Manager (never self)
             List<User> activeHrAdmins = userRepository.findActiveByRoleName("HR_ADMIN");
             manager = activeHrAdmins.stream()
                     .filter(u -> !u.getId().equals(employeeId))
                     .findFirst()
-                    .orElseGet(() -> activeHrAdmins.isEmpty() ? employee : activeHrAdmins.get(0));
+                    .orElseGet(() -> userRepository.findActiveByRoleName("LINE_MANAGER").stream()
+                            .filter(u -> !u.getId().equals(employeeId))
+                            .findFirst()
+                            .orElseThrow(() -> new IllegalStateException(
+                                    "Cannot submit leave request: no eligible secondary approver (line manager or another HR Administrator) is configured.")));
             log.info("No direct manager assigned for employee {}; routing approval to {}",
                     employee.getEmail(), manager.getEmail());
         }
 
-        // 7. Balance check & pessimistic hold (auto-initializing if first time accessing this year)
-        int year = startDate.getYear();
-        LeaveBalance balance = leaveBalanceRepository.findByUserIdAndLeaveTypeIdAndYearWithLock(
-                employeeId, leaveType.getId(), year)
-                .orElseGet(() -> {
-                    leaveBalanceService.initializeBalancesForUser(employee, year);
-                    return leaveBalanceRepository.findByUserIdAndLeaveTypeIdAndYearWithLock(
-                            employeeId, leaveType.getId(), year)
-                            .orElseThrow(() -> new IllegalArgumentException("No leave balance record found for " + leaveType.getName() + " in year " + year));
-                });
+        // 7. Balance check & pessimistic hold split by calendar year (auto-initializing if first time accessing a year)
+        Map<Integer, LeaveBalance> lockedBalancesByYear = new java.util.TreeMap<>();
+        for (Map.Entry<Integer, BigDecimal> entry : daysByYear.entrySet()) {
+            int year = entry.getKey();
+            BigDecimal daysForYear = entry.getValue();
+            LeaveBalance balance = leaveBalanceRepository.findByUserIdAndLeaveTypeIdAndYearWithLock(
+                    employeeId, leaveType.getId(), year)
+                    .orElseGet(() -> {
+                        leaveBalanceService.initializeBalancesForUser(employee, year);
+                        return leaveBalanceRepository.findByUserIdAndLeaveTypeIdAndYearWithLock(
+                                employeeId, leaveType.getId(), year)
+                                .orElseThrow(() -> new IllegalArgumentException("No leave balance record found for " + leaveType.getName() + " in year " + year));
+                    });
 
-        BigDecimal availableDays = balance.getAccruedDays().add(balance.getCarriedOverDays())
-                .subtract(balance.getUsedDays())
-                .subtract(balance.getPendingDays());
-
-        if (requestedDays.compareTo(availableDays) > 0) {
-            throw new IllegalArgumentException(String.format(
-                    "Insufficient leave balance. Requested: %s days, Available: %s days", requestedDays, availableDays));
+            BigDecimal availableDays = balance.getAvailableDays();
+            if (daysForYear.compareTo(availableDays) > 0) {
+                throw new IllegalArgumentException(String.format(
+                        "Insufficient leave balance for year %d. Requested: %s days, Available: %s days",
+                        year, daysForYear, availableDays));
+            }
+            lockedBalancesByYear.put(year, balance);
         }
 
-        // Place hold on pending days
-        balance.setPendingDays(balance.getPendingDays().add(requestedDays));
-        leaveBalanceRepository.save(balance);
+        for (Map.Entry<Integer, BigDecimal> entry : daysByYear.entrySet()) {
+            LeaveBalance balance = lockedBalancesByYear.get(entry.getKey());
+            balance.setPendingDays(balance.getPendingDays().add(entry.getValue()));
+            leaveBalanceRepository.save(balance);
+        }
 
         // 8. Persist Leave Request & Initial Approval Step
         LeaveRequest leaveRequest = LeaveRequest.builder()
@@ -245,7 +296,10 @@ public class LeaveRequestService {
                 .totalDays(requestedDays)
                 .reason(request.getReason())
                 .status(LeaveRequestStatus.PENDING)
-                .attachmentUrl(request.getAttachmentUrl())
+                .attachmentUrl(validatedAttachmentUrl)
+                .documentType(request.getDocumentType() != null && !request.getDocumentType().isBlank() ? request.getDocumentType().trim() : null)
+                .documentNumber(request.getDocumentNumber() != null && !request.getDocumentNumber().isBlank() ? request.getDocumentNumber().trim() : null)
+                .medicalCertIssueDate(request.getMedicalCertIssueDate())
                 .isHalfDay(isHalfDay)
                 .halfDayPeriod(isHalfDay ? halfDayPeriod : null)
                 .delegate(delegate)
@@ -311,6 +365,10 @@ public class LeaveRequestService {
             throw new IllegalStateException("Leave request cannot be approved because it is already " + request.getStatus());
         }
 
+        if (request.getUser().getId().equals(callerId)) {
+            throw new AccessDeniedException("Self-approval of your own leave request is not permitted");
+        }
+
         User caller = userRepository.findById(callerId)
                 .orElseThrow(() -> new IllegalArgumentException("User not found: " + callerId));
 
@@ -361,40 +419,42 @@ public class LeaveRequestService {
             }
         }
 
-        // Balance deduction & release of pending hold
-        int year = request.getStartDate().getYear();
-        LeaveBalance balance = leaveBalanceRepository.findByUserIdAndLeaveTypeIdAndYearWithLock(
-                request.getUser().getId(), request.getLeaveType().getId(), year)
-                .orElseThrow(() -> new IllegalStateException("Leave balance record not found for employee"));
-
-        BigDecimal days = request.getTotalDays();
-        BigDecimal newPending = balance.getPendingDays().subtract(days);
-        if (newPending.compareTo(BigDecimal.ZERO) < 0) {
-            newPending = BigDecimal.ZERO;
-        }
-        balance.setPendingDays(newPending);
-        balance.setUsedDays(balance.getUsedDays().add(days));
-
-        // Integrity check
-        if (balance.getUsedDays().compareTo(balance.getAccruedDays().add(balance.getCarriedOverDays())) > 0) {
-            throw new IllegalStateException("Integrity violation: used days exceeds accrued plus carried over days");
-        }
-        leaveBalanceRepository.save(balance);
-
-        // Record balance deduction transaction
-        String description = "Leave approval for request " + requestId;
+        // Balance deduction & release of pending hold split by calendar year
+        Map<Integer, BigDecimal> daysByYear = splitDaysByCalendarYear(
+                request.getStartDate(), request.getEndDate(), request.getTotalDays());
+        String baseDescription = "Leave approval for request " + requestId;
         if (isHrAdmin && !isAssignedApprover) {
-            description += " (Approved by HR Admin " + caller.getEmail() + " on behalf of assigned manager)";
+            baseDescription += " (Approved by HR Admin " + caller.getEmail() + " on behalf of assigned manager)";
         }
 
-        BalanceTransaction tx = BalanceTransaction.builder()
-                .leaveBalance(balance)
-                .transactionType(TransactionType.DEDUCTION)
-                .amountDays(days)
-                .description(description)
-                .createdBy(caller)
-                .build();
-        transactionRepository.save(tx);
+        for (Map.Entry<Integer, BigDecimal> entry : daysByYear.entrySet()) {
+            int year = entry.getKey();
+            BigDecimal daysForYear = entry.getValue();
+            LeaveBalance balance = leaveBalanceRepository.findByUserIdAndLeaveTypeIdAndYearWithLock(
+                    request.getUser().getId(), request.getLeaveType().getId(), year)
+                    .orElseThrow(() -> new IllegalStateException("Leave balance record not found for employee in year " + year));
+
+            BigDecimal newPending = balance.getPendingDays().subtract(daysForYear);
+            if (newPending.compareTo(BigDecimal.ZERO) < 0) {
+                newPending = BigDecimal.ZERO;
+            }
+            balance.setPendingDays(newPending);
+            balance.setUsedDays(balance.getUsedDays().add(daysForYear));
+
+            if (balance.getUsedDays().compareTo(balance.getTotalPoolDays()) > 0) {
+                throw new IllegalStateException("Integrity violation: used days exceeds total accrued, carried over, and comp-off days for year " + year);
+            }
+            leaveBalanceRepository.save(balance);
+
+            BalanceTransaction tx = BalanceTransaction.builder()
+                    .leaveBalance(balance)
+                    .transactionType(TransactionType.DEDUCTION)
+                    .amountDays(daysForYear)
+                    .description(baseDescription)
+                    .createdBy(caller)
+                    .build();
+            transactionRepository.save(tx);
+        }
 
         // Update leave request status
         request.setStatus(LeaveRequestStatus.APPROVED);
@@ -430,6 +490,10 @@ public class LeaveRequestService {
             throw new IllegalStateException("Leave request cannot be rejected because it is already " + request.getStatus());
         }
 
+        if (request.getUser().getId().equals(callerId)) {
+            throw new AccessDeniedException("Self-rejection of your own leave request is not permitted");
+        }
+
         User caller = userRepository.findById(callerId)
                 .orElseThrow(() -> new IllegalArgumentException("User not found: " + callerId));
 
@@ -444,25 +508,29 @@ public class LeaveRequestService {
             throw new AccessDeniedException("You are not authorized to reject this leave request. Only the assigned manager or HR Admin can reject.");
         }
 
-        // Release pending hold on balance
-        int year = request.getStartDate().getYear();
-        leaveBalanceRepository.findByUserIdAndLeaveTypeIdAndYearWithLock(
-                request.getUser().getId(), request.getLeaveType().getId(), year)
-                .ifPresent(balance -> {
-                    BigDecimal newPending = balance.getPendingDays().subtract(request.getTotalDays());
-                    if (newPending.compareTo(BigDecimal.ZERO) < 0) {
-                        newPending = BigDecimal.ZERO;
-                    }
-                    balance.setPendingDays(newPending);
-                    leaveBalanceRepository.save(balance);
-                });
+        String comment = decision != null && decision.getComments() != null ? decision.getComments().trim() : null;
+        if (comment == null || comment.isBlank()) {
+            throw new IllegalArgumentException("A rejection reason/comment is required when rejecting a leave request");
+        }
 
-        String comment = decision != null ? decision.getComments() : null;
+        // Release pending hold on balance across all spanned years
+        Map<Integer, BigDecimal> daysByYear = splitDaysByCalendarYear(
+                request.getStartDate(), request.getEndDate(), request.getTotalDays());
+        for (Map.Entry<Integer, BigDecimal> entry : daysByYear.entrySet()) {
+            leaveBalanceRepository.findByUserIdAndLeaveTypeIdAndYearWithLock(
+                    request.getUser().getId(), request.getLeaveType().getId(), entry.getKey())
+                    .ifPresent(balance -> {
+                        BigDecimal newPending = balance.getPendingDays().subtract(entry.getValue());
+                        if (newPending.compareTo(BigDecimal.ZERO) < 0) {
+                            newPending = BigDecimal.ZERO;
+                        }
+                        balance.setPendingDays(newPending);
+                        leaveBalanceRepository.save(balance);
+                    });
+        }
+
         if (isHrAdmin && !isAssignedApprover) {
             pendingApproval.setApprover(caller);
-            if (comment == null || comment.isBlank()) {
-                comment = "Rejected by HR Admin on behalf of assigned manager";
-            }
         }
 
         pendingApproval.setStatus(ApprovalStatus.REJECTED);
@@ -476,6 +544,16 @@ public class LeaveRequestService {
         if (auditLogService != null) {
             auditLogService.log(caller.getId(), caller.getEmail(), "LEAVE_REJECTED", "LEAVE_REQUEST", updated.getId().toString(), "Rejected leave request for " + updated.getUser().getFullName(), null);
         }
+
+        Map<String, Object> rejectPayload = new HashMap<>();
+        rejectPayload.put("leaveRequestId", updated.getId().toString());
+        rejectPayload.put("employeeId", updated.getUser().getId().toString());
+        rejectPayload.put("employeeEmail", updated.getUser().getEmail());
+        rejectPayload.put("startDate", updated.getStartDate().toString());
+        rejectPayload.put("endDate", updated.getEndDate().toString());
+        rejectPayload.put("leaveTypeName", updated.getLeaveType().getName());
+        rejectPayload.put("reason", comment);
+        eventPublisherService.publishEvent("LeaveRejected", "LEAVE", rejectPayload);
 
         log.info("Leave request {} REJECTED by user {} (isHrAdmin={})", requestId, caller.getEmail(), isHrAdmin);
 
@@ -500,35 +578,39 @@ public class LeaveRequestService {
             throw new IllegalStateException("Approved leave cannot be cancelled once the leave period has commenced or passed. Please contact HR for adjustments.");
         }
 
-        int year = request.getStartDate().getYear();
-        leaveBalanceRepository.findByUserIdAndLeaveTypeIdAndYearWithLock(
-                request.getUser().getId(), request.getLeaveType().getId(), year)
-                .ifPresent(balance -> {
-                    if (request.getStatus() == LeaveRequestStatus.APPROVED) {
-                        BigDecimal newUsed = balance.getUsedDays().subtract(request.getTotalDays());
-                        if (newUsed.compareTo(BigDecimal.ZERO) < 0) {
-                            newUsed = BigDecimal.ZERO;
-                        }
-                        balance.setUsedDays(newUsed);
-                        leaveBalanceRepository.save(balance);
+        Map<Integer, BigDecimal> daysByYear = splitDaysByCalendarYear(
+                request.getStartDate(), request.getEndDate(), request.getTotalDays());
+        for (Map.Entry<Integer, BigDecimal> entry : daysByYear.entrySet()) {
+            BigDecimal daysForYear = entry.getValue();
+            leaveBalanceRepository.findByUserIdAndLeaveTypeIdAndYearWithLock(
+                    request.getUser().getId(), request.getLeaveType().getId(), entry.getKey())
+                    .ifPresent(balance -> {
+                        if (request.getStatus() == LeaveRequestStatus.APPROVED) {
+                            BigDecimal newUsed = balance.getUsedDays().subtract(daysForYear);
+                            if (newUsed.compareTo(BigDecimal.ZERO) < 0) {
+                                newUsed = BigDecimal.ZERO;
+                            }
+                            balance.setUsedDays(newUsed);
+                            leaveBalanceRepository.save(balance);
 
-                        BalanceTransaction tx = BalanceTransaction.builder()
-                                .leaveBalance(balance)
-                                .transactionType(TransactionType.REVERSAL)
-                                .amountDays(request.getTotalDays())
-                                .description("Reversal due to cancellation of approved leave request " + requestId)
-                                .createdBy(request.getUser())
-                                .build();
-                        transactionRepository.save(tx);
-                    } else {
-                        BigDecimal newPending = balance.getPendingDays().subtract(request.getTotalDays());
-                        if (newPending.compareTo(BigDecimal.ZERO) < 0) {
-                            newPending = BigDecimal.ZERO;
+                            BalanceTransaction tx = BalanceTransaction.builder()
+                                    .leaveBalance(balance)
+                                    .transactionType(TransactionType.REVERSAL)
+                                    .amountDays(daysForYear)
+                                    .description("Reversal due to cancellation of approved leave request " + requestId)
+                                    .createdBy(request.getUser())
+                                    .build();
+                            transactionRepository.save(tx);
+                        } else {
+                            BigDecimal newPending = balance.getPendingDays().subtract(daysForYear);
+                            if (newPending.compareTo(BigDecimal.ZERO) < 0) {
+                                newPending = BigDecimal.ZERO;
+                            }
+                            balance.setPendingDays(newPending);
+                            leaveBalanceRepository.save(balance);
                         }
-                        balance.setPendingDays(newPending);
-                        leaveBalanceRepository.save(balance);
-                    }
-                });
+                    });
+        }
 
         request.setStatus(LeaveRequestStatus.CANCELLED);
         LeaveRequest updated = leaveRequestRepository.save(request);
@@ -586,6 +668,7 @@ public class LeaveRequestService {
         return pendingApprovals.stream()
                 .map(LeaveApproval::getLeaveRequest)
                 .filter(lr -> lr != null && lr.getStatus() == LeaveRequestStatus.PENDING)
+                .filter(lr -> lr.getUser() == null || !lr.getUser().getId().equals(callerId))
                 .distinct()
                 .map(this::mapToResponse)
                 .collect(Collectors.toList());
@@ -635,6 +718,9 @@ public class LeaveRequestService {
                 .reason(lr.getReason())
                 .status(lr.getStatus())
                 .attachmentUrl(lr.getAttachmentUrl())
+                .documentType(lr.getDocumentType())
+                .documentNumber(lr.getDocumentNumber())
+                .medicalCertIssueDate(lr.getMedicalCertIssueDate())
                 .isHalfDay(lr.getIsHalfDay() != null ? lr.getIsHalfDay() : false)
                 .halfDayPeriod(lr.getHalfDayPeriod())
                 .delegateId(lr.getDelegate() != null ? lr.getDelegate().getId() : null)
@@ -647,17 +733,34 @@ public class LeaveRequestService {
 
     @Transactional(readOnly = true)
     public List<DepartmentOverlapResponse> getDepartmentOverlap(UUID callerId, LocalDate startDate, LocalDate endDate, UUID departmentId) {
+        return getDepartmentOverlap(callerId, startDate, endDate, departmentId, false, false);
+    }
+
+    @Transactional(readOnly = true)
+    public List<DepartmentOverlapResponse> getDepartmentOverlap(UUID callerId, LocalDate startDate, LocalDate endDate, UUID departmentId, boolean isHrAdmin, boolean isLineManager) {
         User caller = userRepository.findById(callerId)
                 .orElseThrow(() -> new IllegalArgumentException("User not found: " + callerId));
 
-        UUID deptId = departmentId;
-        if (deptId == null && caller.getDepartment() != null) {
-            deptId = caller.getDepartment().getId();
+        UUID callerDeptId = caller.getDepartment() != null ? caller.getDepartment().getId() : null;
+        if (departmentId != null && !isHrAdmin) {
+            if (callerDeptId == null || !departmentId.equals(callerDeptId)) {
+                throw new AccessDeniedException("You are only permitted to view overlap for your own department");
+            }
         }
 
+        UUID deptId = departmentId != null ? departmentId : callerDeptId;
         if (deptId == null) {
             return List.of();
         }
+
+        Set<UUID> subordinateIds = java.util.Collections.emptySet();
+        if (isLineManager && !isHrAdmin) {
+            subordinateIds = reportingHierarchyRepository
+                    .findActiveSubordinatesForManager(callerId, LocalDate.now()).stream()
+                    .map(rh -> rh.getEmployee().getId())
+                    .collect(Collectors.toSet());
+        }
+        final Set<UUID> visibleSubordinates = subordinateIds;
 
         List<LeaveRequestStatus> activeStatuses = List.of(LeaveRequestStatus.PENDING, LeaveRequestStatus.APPROVED);
         List<LeaveRequest> overlaps = leaveRequestRepository.findOverlappingDepartmentRequests(
@@ -665,23 +768,31 @@ public class LeaveRequestService {
 
         return overlaps.stream()
                 .filter(lr -> !lr.getUser().getId().equals(callerId))
-                .map(lr -> DepartmentOverlapResponse.builder()
-                        .requestId(lr.getId())
-                        .userId(lr.getUser().getId())
-                        .employeeName(lr.getUser().getFullName())
-                        .employeeEmail(lr.getUser().getEmail())
-                        .departmentName(lr.getUser().getDepartment() != null ? lr.getUser().getDepartment().getName() : "General")
-                        .leaveTypeName(lr.getLeaveType().getName())
-                        .startDate(lr.getStartDate())
-                        .endDate(lr.getEndDate())
-                        .totalDays(lr.getTotalDays())
-                        .status(lr.getStatus())
-                        .build())
+                .map(lr -> {
+                    boolean canViewDetails = isHrAdmin || visibleSubordinates.contains(lr.getUser().getId());
+                    return DepartmentOverlapResponse.builder()
+                            .requestId(lr.getId())
+                            .userId(canViewDetails ? lr.getUser().getId() : null)
+                            .employeeName(canViewDetails ? lr.getUser().getFullName() : "Colleague")
+                            .employeeEmail(canViewDetails ? lr.getUser().getEmail() : null)
+                            .departmentName(lr.getUser().getDepartment() != null ? lr.getUser().getDepartment().getName() : "General")
+                            .leaveTypeName(canViewDetails ? lr.getLeaveType().getName() : "Away")
+                            .startDate(lr.getStartDate())
+                            .endDate(lr.getEndDate())
+                            .totalDays(lr.getTotalDays())
+                            .status(lr.getStatus())
+                            .build();
+                })
                 .collect(Collectors.toList());
     }
 
     @Transactional(readOnly = true)
     public List<TeamCapacityDayResponse> getTeamCapacityHeatmap(UUID callerId, LocalDate startDate, LocalDate endDate, UUID departmentId) {
+        return getTeamCapacityHeatmap(callerId, startDate, endDate, departmentId, false, false);
+    }
+
+    @Transactional(readOnly = true)
+    public List<TeamCapacityDayResponse> getTeamCapacityHeatmap(UUID callerId, LocalDate startDate, LocalDate endDate, UUID departmentId, boolean isHrAdmin, boolean isLineManager) {
         User caller = userRepository.findById(callerId)
                 .orElseThrow(() -> new IllegalArgumentException("User not found: " + callerId));
 
@@ -697,35 +808,71 @@ public class LeaveRequestService {
             endDate = tmp;
         }
 
-        UUID deptId = departmentId;
-        if (deptId == null && caller.getDepartment() != null) {
-            deptId = caller.getDepartment().getId();
+        UUID callerDeptId = caller.getDepartment() != null ? caller.getDepartment().getId() : null;
+        if (departmentId != null && !isHrAdmin) {
+            if (callerDeptId == null || !departmentId.equals(callerDeptId)) {
+                throw new AccessDeniedException("You are only permitted to view capacity for your own department");
+            }
         }
+
+        UUID deptId = departmentId != null ? departmentId : callerDeptId;
+        if (deptId == null && !isHrAdmin) {
+            // Non-admin user without department sees only their own capacity scope
+            deptId = null;
+        }
+
+        Set<UUID> subordinateIds = java.util.Collections.emptySet();
+        if (isLineManager && !isHrAdmin) {
+            subordinateIds = reportingHierarchyRepository
+                    .findActiveSubordinatesForManager(callerId, LocalDate.now()).stream()
+                    .map(rh -> rh.getEmployee().getId())
+                    .collect(Collectors.toSet());
+        }
+        final Set<UUID> visibleSubordinates = subordinateIds;
 
         List<User> deptMembers = (deptId != null)
                 ? userRepository.findByDepartmentId(deptId)
-                : userRepository.findAll();
+                : (isHrAdmin ? userRepository.findAll() : List.of(caller));
         int totalMembers = Math.max(1, deptMembers.size());
 
         List<LeaveRequestStatus> activeStatuses = List.of(LeaveRequestStatus.PENDING, LeaveRequestStatus.APPROVED);
         List<LeaveRequest> overlappingRequests;
         if (deptId != null) {
             overlappingRequests = leaveRequestRepository.findOverlappingDepartmentRequests(deptId, startDate, endDate, activeStatuses);
-        } else {
+        } else if (isHrAdmin) {
             overlappingRequests = leaveRequestRepository.findAllOverlappingRequests(startDate, endDate, activeStatuses);
+        } else {
+            overlappingRequests = leaveRequestRepository.findOverlappingRequests(callerId, startDate, endDate, activeStatuses);
         }
 
         List<TeamCapacityDayResponse> result = new java.util.ArrayList<>();
         LocalDate curr = startDate;
         while (!curr.isAfter(endDate)) {
             final LocalDate day = curr;
-            List<String> onLeaveNames = overlappingRequests.stream()
+            List<LeaveRequest> dayLeaves = overlappingRequests.stream()
                     .filter(r -> !day.isBefore(r.getStartDate()) && !day.isAfter(r.getEndDate()))
-                    .map(r -> r.getUser() != null ? r.getUser().getFullName() : "Employee")
+                    .toList();
+
+            int onLeaveCount = (int) dayLeaves.stream()
+                    .map(r -> r.getUser() != null ? r.getUser().getId() : null)
+                    .filter(java.util.Objects::nonNull)
                     .distinct()
+                    .count();
+
+            List<String> onLeaveNames = dayLeaves.stream()
+                    .filter(r -> r.getUser() != null)
+                    .collect(Collectors.toMap(
+                            r -> r.getUser().getId(),
+                            r -> {
+                                UUID uid = r.getUser().getId();
+                                boolean canView = isHrAdmin || uid.equals(callerId) || visibleSubordinates.contains(uid);
+                                return canView ? r.getUser().getFullName() : "Away";
+                            },
+                            (a, b) -> a
+                    ))
+                    .values().stream()
                     .collect(Collectors.toList());
 
-            int onLeaveCount = onLeaveNames.size();
             int availableCount = Math.max(0, totalMembers - onLeaveCount);
             double capacityPct = Math.round(((double) availableCount / totalMembers * 100.0) * 10.0) / 10.0;
             boolean isBottleneck = capacityPct < 75.0;
@@ -749,6 +896,68 @@ public class LeaveRequestService {
         }
 
         return result;
+    }
+
+    private Map<Integer, BigDecimal> splitDaysByCalendarYear(LocalDate startDate, LocalDate endDate, BigDecimal totalDays) {
+        Map<Integer, BigDecimal> byYear = new java.util.TreeMap<>();
+        if (startDate == null || endDate == null) {
+            return byYear;
+        }
+        if (startDate.getYear() == endDate.getYear()) {
+            byYear.put(startDate.getYear(), totalDays);
+            return byYear;
+        }
+        Map<Integer, Long> counts = new java.util.TreeMap<>();
+        LocalDate curr = startDate;
+        while (!curr.isAfter(endDate)) {
+            if (holidayService.isWorkingDay(curr)) {
+                counts.merge(curr.getYear(), 1L, Long::sum);
+            }
+            curr = curr.plusDays(1);
+        }
+        for (Map.Entry<Integer, Long> entry : counts.entrySet()) {
+            byYear.put(entry.getKey(), BigDecimal.valueOf(entry.getValue()));
+        }
+        return byYear;
+    }
+
+    private static final String ATTACHMENT_PATH_PREFIX = "/api/leave/requests/attachments/";
+    private static final java.util.regex.Pattern UPLOADED_ATTACHMENT_ID_PATTERN =
+            java.util.regex.Pattern.compile("^[0-9a-fA-F-]{36}_[0-9a-fA-F-]{36}_[a-zA-Z0-9._-]+$");
+
+    private String validateAndResolveAttachmentUrl(String rawAttachmentRef, UUID callerId, UUID employeeId) {
+        if (rawAttachmentRef == null || rawAttachmentRef.isBlank()) {
+            return null;
+        }
+        String trimmed = rawAttachmentRef.trim();
+        if (trimmed.contains("..") || trimmed.contains("\\") || trimmed.contains("?") || trimmed.contains("#") || trimmed.contains(":")) {
+            throw new IllegalArgumentException("Invalid attachment reference: external URLs and unsafe paths are not permitted");
+        }
+        String fileName;
+        if (trimmed.startsWith(ATTACHMENT_PATH_PREFIX)) {
+            fileName = trimmed.substring(ATTACHMENT_PATH_PREFIX.length());
+        } else if (!trimmed.contains("/")) {
+            fileName = trimmed;
+        } else {
+            throw new IllegalArgumentException("Invalid attachment reference: only files uploaded to this system are accepted");
+        }
+
+        if (!UPLOADED_ATTACHMENT_ID_PATTERN.matcher(fileName).matches()) {
+            throw new IllegalArgumentException("Invalid attachment file ID format");
+        }
+
+        boolean ownedByCaller = callerId != null && fileName.startsWith(callerId + "_");
+        boolean ownedByEmployee = employeeId != null && fileName.startsWith(employeeId + "_");
+        if (!ownedByCaller && !ownedByEmployee) {
+            throw new AccessDeniedException("You may only attach documents uploaded in your own session");
+        }
+
+        Path baseDir = Paths.get(attachmentStorageDir).toAbsolutePath().normalize();
+        Path resolved = baseDir.resolve(fileName).normalize();
+        if (!resolved.startsWith(baseDir) || !Files.isRegularFile(resolved)) {
+            throw new IllegalArgumentException("Referenced attachment file was not found in system storage");
+        }
+        return ATTACHMENT_PATH_PREFIX + fileName;
     }
 
     public String uploadAttachmentFile(MultipartFile file, UUID callerId) throws IOException {

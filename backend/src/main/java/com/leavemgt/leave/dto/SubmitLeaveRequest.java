@@ -30,6 +30,14 @@ public class SubmitLeaveRequest {
 
     private String attachmentUrl;
 
+    @jakarta.validation.constraints.Size(max = 100, message = "Document type must not exceed 100 characters")
+    private String documentType;
+
+    @jakarta.validation.constraints.Size(max = 100, message = "Document number must not exceed 100 characters")
+    private String documentNumber;
+
+    private LocalDate medicalCertIssueDate;
+
     private Boolean isHalfDay;
 
     private String halfDayPeriod; // "MORNING" or "AFTERNOON"

@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.leavemgt.helpdesk.entity.Ticket;
 import com.leavemgt.helpdesk.entity.TicketRoutingHistory;
 import com.leavemgt.helpdesk.entity.TicketStatus;
+import com.leavemgt.helpdesk.repository.QueueMemberRepository;
 import com.leavemgt.helpdesk.repository.TicketRepository;
 import com.leavemgt.helpdesk.repository.TicketRoutingHistoryRepository;
 import com.leavemgt.identity.entity.User;
@@ -17,10 +18,13 @@ import com.leavemgt.leave.repository.OutOfOfficeRecordRepository;
 import com.leavemgt.platform.entity.EventOutbox;
 import com.leavemgt.platform.service.EventPublisherService;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -36,6 +40,12 @@ public class OooSyncHandler implements DomainEventHandler {
     private final TicketRoutingHistoryRepository routingHistoryRepository;
     private final EventPublisherService eventPublisherService;
     private final ObjectMapper objectMapper;
+
+    @Autowired(required = false)
+    private QueueMemberRepository queueMemberRepository;
+
+    @Value("${app.timezone:Africa/Nairobi}")
+    private String appTimezone = "Africa/Nairobi";
 
     public OooSyncHandler(OutOfOfficeRecordRepository oooRecordRepository,
                           LeaveRequestRepository leaveRequestRepository,
@@ -114,19 +124,26 @@ public class OooSyncHandler implements DomainEventHandler {
         log.info("Created OutOfOfficeRecord for employee {} ({} to {}, delegate={}) linked to event {}",
                 employee.getEmail(), startDate, endDate, delegate != null ? delegate.getEmail() : "NONE", event.getId());
 
-        // 3. Reroute open tickets assigned to employee (transfers to delegate if active and not OOO, else returns to queue)
-        int reroutedCount = rerouteOpenTicketsForEmployee(employeeId, employee.getEmail(), "OOO_REROUTE", delegate);
-        log.info("OOO sync processed for employee {}: {} ticket(s) re-routed", employee.getEmail(), reroutedCount);
+        // 3. Only reroute open tickets immediately if the leave is active today;
+        // future-dated leave will be handed over on its startDate by sweepActiveOooRecords()
+        LocalDate today = LocalDate.now(resolveZoneId());
+        if (!startDate.isAfter(today) && !endDate.isBefore(today)) {
+            int reroutedCount = rerouteOpenTicketsForEmployee(employeeId, employee.getEmail(), "OOO_REROUTE", delegate);
+            log.info("OOO sync processed for employee {}: {} ticket(s) re-routed immediately (leave active today)",
+                    employee.getEmail(), reroutedCount);
+        } else {
+            log.info("OOO record scheduled for future leave ({} to {}) for employee {}; tickets remain assigned until start date",
+                    startDate, endDate, employee.getEmail());
+        }
     }
 
     /**
-     * Daily background sweep that ensures any agent currently out of office on this date
-     * does not have active tickets assigned to them (e.g. if assigned in the interim).
+     * Scheduled sweep that hands over open tickets for any agent whose approved leave is active today.
      */
-    @org.springframework.scheduling.annotation.Scheduled(cron = "${app.scheduling.ooo-sweep-cron:0 0 6 * * *}")
+    @org.springframework.scheduling.annotation.Scheduled(cron = "${app.scheduling.ooo-sweep-cron:0 5 * * * *}")
     @Transactional
     public int sweepActiveOooRecords() {
-        LocalDate today = LocalDate.now();
+        LocalDate today = LocalDate.now(resolveZoneId());
         List<OutOfOfficeRecord> activeRecords = oooRecordRepository
                 .findBySyncStatusAndStartDateLessThanEqualAndEndDateGreaterThanEqual(
                         OooSyncStatus.SYNCED, today, today);
@@ -141,7 +158,7 @@ public class OooSyncHandler implements DomainEventHandler {
                 totalRerouted += rerouteOpenTicketsForEmployee(
                         record.getUser().getId(),
                         record.getUser().getEmail(),
-                        "OOO_DAILY_SWEEP",
+                        "OOO_REROUTE",
                         record.getDelegate()
                 );
             }
@@ -155,8 +172,9 @@ public class OooSyncHandler implements DomainEventHandler {
     }
 
     /**
-     * Atomically transfers open tickets for an OOO employee to their designated coverage delegate,
-     * or unassigns them back to queue triage if no delegate is available.
+     * Atomically transfers open tickets for an OOO employee to their designated coverage delegate
+     * (only if the delegate is active, not OOO, and belongs to the ticket's queue),
+     * or unassigns them back to queue triage if no eligible delegate is available.
      */
     public int rerouteOpenTicketsForEmployee(UUID employeeId, String employeeEmail, String reason, User delegate) {
         List<Ticket> openTickets = ticketRepository.findOpenTicketsByAssignedAgentId(
@@ -164,13 +182,23 @@ public class OooSyncHandler implements DomainEventHandler {
                 List.of(TicketStatus.RESOLVED, TicketStatus.CLOSED)
         );
 
-        LocalDate today = LocalDate.now();
-        boolean canAssignToDelegate = delegate != null
+        LocalDate today = LocalDate.now(resolveZoneId());
+        boolean delegateAvailable = delegate != null
                 && "ACTIVE".equalsIgnoreCase(delegate.getStatus())
                 && !oooRecordRepository.isUserCurrentlyOoo(delegate.getId(), OooSyncStatus.SYNCED, today);
 
+        boolean isDelegateHrAdmin = delegate != null && delegate.getRoles() != null && delegate.getRoles().stream()
+                .anyMatch(r -> "HR_ADMIN".equalsIgnoreCase(r.getName()) || "ROLE_HR_ADMIN".equalsIgnoreCase(r.getName()));
+
         for (Ticket ticket : openTickets) {
             User previousAgent = ticket.getAssignedAgent();
+
+            boolean canAssignToDelegate = delegateAvailable && (
+                    isDelegateHrAdmin
+                    || ticket.getQueue() == null
+                    || queueMemberRepository == null
+                    || queueMemberRepository.isAgentActiveInQueue(ticket.getQueue().getId(), delegate.getId())
+            );
 
             if (canAssignToDelegate) {
                 // Transfer ownership directly to nominated coverage delegate
@@ -245,6 +273,14 @@ public class OooSyncHandler implements DomainEventHandler {
             record.setSyncStatus(OooSyncStatus.REVOKED);
             oooRecordRepository.save(record);
             log.info("Revoked OutOfOfficeRecord {} for cancelled leave request {}", record.getId(), leaveRequestId);
+        }
+    }
+
+    private ZoneId resolveZoneId() {
+        try {
+            return ZoneId.of(appTimezone != null && !appTimezone.isBlank() ? appTimezone.trim() : "Africa/Nairobi");
+        } catch (Exception e) {
+            return ZoneId.of("Africa/Nairobi");
         }
     }
 }

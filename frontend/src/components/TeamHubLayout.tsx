@@ -66,14 +66,14 @@ export const TeamHubLayout: React.FC<TeamHubLayoutProps> = ({
       />
 
       {/* Main Workspace Column */}
-      <div className="flex-1 flex flex-col min-w-0 min-h-screen">
+      <div className="flex-1 flex flex-col min-w-0 min-h-screen overflow-x-hidden">
         <TeamHubHeader
           title={pageInfo.title}
           breadcrumb={pageInfo.breadcrumb}
           onToggleMobileMenu={() => setMobileOpen(!mobileOpen)}
         />
 
-        <main className="flex-1 p-4 md:p-6 lg:p-7 max-w-[1600px] w-full mx-auto">
+        <main className="flex-1 min-w-0 p-3 sm:p-5 md:p-6 lg:p-7 max-w-[1600px] w-full mx-auto overflow-x-hidden">
           {children}
         </main>
       </div>

@@ -6,8 +6,11 @@ import com.leavemgt.helpdesk.repository.*;
 import com.leavemgt.identity.entity.Role;
 import com.leavemgt.identity.entity.User;
 import com.leavemgt.identity.repository.UserRepository;
+import com.leavemgt.leave.service.HolidayService;
+import jakarta.persistence.EntityNotFoundException;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.core.io.ByteArrayResource;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.Resource;
 import org.springframework.core.io.UrlResource;
 import org.springframework.data.domain.Sort;
@@ -17,18 +20,31 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
+import java.time.DayOfWeek;
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
 import java.util.*;
 import java.util.stream.Collectors;
 
 @Service
 @Slf4j
 public class TicketService {
+
+    private static final Map<TicketStatus, Set<TicketStatus>> ALLOWED_STATUS_TRANSITIONS = Map.of(
+            TicketStatus.NEW, EnumSet.of(TicketStatus.TRIAGED, TicketStatus.ASSIGNED, TicketStatus.IN_PROGRESS),
+            TicketStatus.TRIAGED, EnumSet.of(TicketStatus.ASSIGNED, TicketStatus.IN_PROGRESS, TicketStatus.PENDING_USER),
+            TicketStatus.ASSIGNED, EnumSet.of(TicketStatus.IN_PROGRESS, TicketStatus.PENDING_USER, TicketStatus.RESOLVED),
+            TicketStatus.IN_PROGRESS, EnumSet.of(TicketStatus.ASSIGNED, TicketStatus.PENDING_USER, TicketStatus.RESOLVED),
+            TicketStatus.PENDING_USER, EnumSet.of(TicketStatus.IN_PROGRESS, TicketStatus.RESOLVED),
+            TicketStatus.RESOLVED, EnumSet.of(TicketStatus.IN_PROGRESS, TicketStatus.CLOSED),
+            TicketStatus.CLOSED, EnumSet.noneOf(TicketStatus.class)
+    );
 
     private final TicketRepository ticketRepository;
     private final TicketCommentRepository ticketCommentRepository;
@@ -50,8 +66,17 @@ public class TicketService {
     @org.springframework.beans.factory.annotation.Value("${app.helpdesk.attachment-storage-dir:uploads/tickets}")
     private String attachmentStorageDir;
 
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    @Autowired(required = false)
     private com.leavemgt.platform.service.AuditLogService auditLogService;
+
+    @Autowired(required = false)
+    private com.leavemgt.platform.service.EventPublisherService eventPublisherService;
+
+    @Autowired(required = false)
+    private HolidayService holidayService;
+
+    @Value("${app.timezone:Africa/Nairobi}")
+    private String appTimezone = "Africa/Nairobi";
 
     public TicketService(TicketRepository ticketRepository,
                          TicketCommentRepository ticketCommentRepository,
@@ -77,20 +102,27 @@ public class TicketService {
 
     /**
      * Calculates the SLA target timestamp according to official business working hours:
-     * Monday - Friday, 08:00 to 17:00 (9 hours per day).
-     * Skips weekends and outside-business-hours periods so tickets do not falsely breach off-shift.
+     * Monday - Friday (excluding public holidays), 08:00 to 17:00 in the configured timezone.
+     * Skips weekends, holidays, and outside-business-hours periods so tickets do not falsely breach off-shift.
      */
     public OffsetDateTime calculateBusinessHoursSlaDue(OffsetDateTime fromTime, int targetMinutes) {
         if (targetMinutes <= 0) return fromTime;
-        OffsetDateTime curr = fromTime;
+        ZoneId zoneId;
+        try {
+            zoneId = ZoneId.of(appTimezone != null && !appTimezone.isBlank() ? appTimezone : "Africa/Nairobi");
+        } catch (Exception ex) {
+            zoneId = ZoneId.of("Africa/Nairobi");
+        }
+
+        ZonedDateTime curr = fromTime.atZoneSameInstant(zoneId);
         int remainingMinutes = targetMinutes;
 
         while (remainingMinutes > 0) {
-            java.time.DayOfWeek dow = curr.getDayOfWeek();
-            if (dow == java.time.DayOfWeek.SATURDAY) {
-                curr = curr.plusDays(2).withHour(8).withMinute(0).withSecond(0).withNano(0);
-                continue;
-            } else if (dow == java.time.DayOfWeek.SUNDAY) {
+            LocalDate currentDate = curr.toLocalDate();
+            DayOfWeek dow = curr.getDayOfWeek();
+            boolean isWeekend = (dow == DayOfWeek.SATURDAY || dow == DayOfWeek.SUNDAY);
+            boolean isHoliday = holidayService != null && !holidayService.isWorkingDay(currentDate);
+            if (isWeekend || isHoliday) {
                 curr = curr.plusDays(1).withHour(8).withMinute(0).withSecond(0).withNano(0);
                 continue;
             }
@@ -113,7 +145,7 @@ public class TicketService {
                 curr = curr.plusDays(1).withHour(8).withMinute(0).withSecond(0).withNano(0);
             }
         }
-        return curr;
+        return curr.toOffsetDateTime();
     }
 
     // =========================================================================
@@ -142,14 +174,16 @@ public class TicketService {
             priority = category.getDefaultPriority() != null ? category.getDefaultPriority() : TicketPriority.MEDIUM;
         }
 
-        // Resolve support queue
+        // Resolve support queue: explicit queue -> category's defaultQueue -> Tier 1 Support -> first active queue
         SupportQueue queue;
         if (request.getQueueId() != null) {
             queue = queueRepository.findById(request.getQueueId())
-                    .orElseThrow(() -> new IllegalArgumentException("Support queue not found: " + request.getQueueId()));
+                    .orElseThrow(() -> new EntityNotFoundException("Support queue not found: " + request.getQueueId()));
             if (!Boolean.TRUE.equals(queue.getIsActive())) {
                 throw new IllegalArgumentException("Support queue '" + queue.getName() + "' is inactive");
             }
+        } else if (category.getDefaultQueue() != null && Boolean.TRUE.equals(category.getDefaultQueue().getIsActive())) {
+            queue = category.getDefaultQueue();
         } else {
             // Find default queue (e.g. Tier 1 Support or first active queue)
             queue = queueRepository.findByName("Tier 1 Support")
@@ -168,10 +202,14 @@ public class TicketService {
             slaDueAt = calculateBusinessHoursSlaDue(OffsetDateTime.now(), slaPolicy.getResolutionTargetMinutes());
         }
 
-        // Optional link to Leave Request (for HR / Leave inquiries)
+        // Optional link to Leave Request (caller may only link their own leave requests)
         com.leavemgt.leave.entity.LeaveRequest linkedLeaveRequest = null;
         if (request.getLeaveRequestId() != null) {
-            linkedLeaveRequest = leaveRequestRepository.findById(request.getLeaveRequestId()).orElse(null);
+            linkedLeaveRequest = leaveRequestRepository.findById(request.getLeaveRequestId())
+                    .orElseThrow(() -> new IllegalArgumentException("Leave request not found: " + request.getLeaveRequestId()));
+            if (linkedLeaveRequest.getUser() == null || !linkedLeaveRequest.getUser().getId().equals(requesterId)) {
+                throw new AccessDeniedException("You can only link your own leave requests to a support ticket");
+            }
         }
 
         // Atomic ticket number generation via PostgreSQL sequence
@@ -195,6 +233,23 @@ public class TicketService {
         log.info("Created ticket: number={}, id={}, requester={}, priority={}, slaDueAt={}, linkedLeaveRequest={}",
                 saved.getTicketNumber(), saved.getId(), requester.getEmail(), saved.getPriority(), saved.getSlaDueAt(),
                 linkedLeaveRequest != null ? linkedLeaveRequest.getId() : "NONE");
+
+        if (auditLogService != null) {
+            auditLogService.log(requester.getId(), requester.getEmail(), "TICKET_CREATED", "TICKET",
+                    saved.getId().toString(),
+                    String.format("Created ticket %s (%s): %s", saved.getTicketNumber(), saved.getPriority(), saved.getTitle()), null);
+        }
+
+        if (eventPublisherService != null) {
+            Map<String, Object> payload = new HashMap<>();
+            payload.put("ticketId", saved.getId().toString());
+            payload.put("ticketNumber", saved.getTicketNumber());
+            payload.put("title", saved.getTitle());
+            payload.put("priority", saved.getPriority().name());
+            payload.put("requesterId", requester.getId().toString());
+            payload.put("queueId", queue.getId().toString());
+            eventPublisherService.publishEvent("TicketCreated", "HELPDESK", payload);
+        }
 
         return mapTicket(saved, Collections.emptyList());
     }
@@ -262,7 +317,7 @@ public class TicketService {
     @Transactional(readOnly = true)
     public TicketResponse getTicketById(UUID ticketId, UUID callerId, boolean isHrAdmin, boolean isSupportAgent) {
         Ticket ticket = ticketRepository.findById(ticketId)
-                .orElseThrow(() -> new IllegalArgumentException("Ticket not found with ID: " + ticketId));
+                .orElseThrow(() -> new EntityNotFoundException("Ticket not found with ID: " + ticketId));
 
         boolean isRequester = ticket.getRequester().getId().equals(callerId);
         boolean isAssigned = ticket.getAssignedAgent() != null && ticket.getAssignedAgent().getId().equals(callerId);
@@ -295,7 +350,7 @@ public class TicketService {
     @Transactional
     public TicketResponse assignTicket(UUID ticketId, AssignTicketRequest request, UUID callerId, boolean isHrAdmin) {
         Ticket ticket = ticketRepository.findById(ticketId)
-                .orElseThrow(() -> new IllegalArgumentException("Ticket not found with ID: " + ticketId));
+                .orElseThrow(() -> new EntityNotFoundException("Ticket not found with ID: " + ticketId));
 
         if (ticket.getStatus() == TicketStatus.CLOSED) {
             throw new IllegalStateException("Cannot reassign a CLOSED ticket (" + ticket.getTicketNumber() + ")");
@@ -373,6 +428,24 @@ public class TicketService {
                 rawReason,
                 caller != null ? caller.getEmail() : "SYSTEM");
 
+        if (auditLogService != null) {
+            auditLogService.log(callerId, caller != null ? caller.getEmail() : "SYSTEM", "TICKET_ASSIGNED", "TICKET",
+                    saved.getId().toString(),
+                    String.format("Assigned ticket %s to %s (%s)", saved.getTicketNumber(), targetAgent.getEmail(), routingReason.name()), null);
+        }
+
+        if (eventPublisherService != null) {
+            Map<String, Object> payload = new HashMap<>();
+            payload.put("ticketId", saved.getId().toString());
+            payload.put("ticketNumber", saved.getTicketNumber());
+            payload.put("agentId", targetAgent.getId().toString());
+            payload.put("assignedAgentId", targetAgent.getId().toString());
+            if (saved.getQueue() != null) {
+                payload.put("queueId", saved.getQueue().getId().toString());
+            }
+            eventPublisherService.publishEvent("TicketAssigned", "HELPDESK", payload);
+        }
+
         return mapTicket(saved, Collections.emptyList());
     }
 
@@ -383,7 +456,7 @@ public class TicketService {
     @Transactional
     public TicketCommentResponse addComment(UUID ticketId, AddCommentRequest request, UUID callerId, boolean isHrAdmin, boolean isSupportAgent) {
         Ticket ticket = ticketRepository.findById(ticketId)
-                .orElseThrow(() -> new IllegalArgumentException("Ticket not found with ID: " + ticketId));
+                .orElseThrow(() -> new EntityNotFoundException("Ticket not found with ID: " + ticketId));
 
         if (ticket.getStatus() == TicketStatus.CLOSED) {
             throw new IllegalStateException("Cannot add comments to a CLOSED ticket (" + ticket.getTicketNumber() + ")");
@@ -440,6 +513,29 @@ public class TicketService {
         log.info("Added comment on ticket {}: author={}, isInternal={}",
                 ticket.getTicketNumber(), caller.getEmail(), isInternal);
 
+        if (auditLogService != null) {
+            auditLogService.log(caller.getId(), caller.getEmail(), isInternal ? "TICKET_INTERNAL_NOTE" : "TICKET_COMMENTED",
+                    "TICKET", ticket.getId().toString(),
+                    String.format("%s added on %s", isInternal ? "Internal note" : "Comment", ticket.getTicketNumber()), null);
+        }
+
+        if (!isInternal && eventPublisherService != null) {
+            Map<String, Object> payload = new HashMap<>();
+            payload.put("ticketId", ticket.getId().toString());
+            payload.put("ticketNumber", ticket.getTicketNumber());
+            payload.put("title", ticket.getTitle());
+            payload.put("authorId", caller.getId().toString());
+            payload.put("authorName", caller.getFullName());
+            payload.put("requesterId", ticket.getRequester().getId().toString());
+            if (ticket.getAssignedAgent() != null) {
+                payload.put("assignedAgentId", ticket.getAssignedAgent().getId().toString());
+            }
+            if (ticket.getQueue() != null) {
+                payload.put("queueId", ticket.getQueue().getId().toString());
+            }
+            eventPublisherService.publishEvent("TicketCommented", "HELPDESK", payload);
+        }
+
         return mapComment(saved);
     }
 
@@ -450,7 +546,7 @@ public class TicketService {
     @Transactional
     public TicketResponse resolveTicket(UUID ticketId, ResolveTicketRequest request, UUID callerId, boolean isHrAdmin) {
         Ticket ticket = ticketRepository.findById(ticketId)
-                .orElseThrow(() -> new IllegalArgumentException("Ticket not found with ID: " + ticketId));
+                .orElseThrow(() -> new EntityNotFoundException("Ticket not found with ID: " + ticketId));
 
         // Skip state guard: NEW tickets cannot jump directly to RESOLVED without triage/assignment
         if (ticket.getStatus() == TicketStatus.NEW) {
@@ -489,13 +585,26 @@ public class TicketService {
 
         Ticket saved = ticketRepository.save(ticket);
         log.info("Ticket {} marked RESOLVED by user {}", saved.getTicketNumber(), callerId);
+        if (auditLogService != null) {
+            User actor = userRepository.findById(callerId).orElse(null);
+            auditLogService.log(callerId, actor != null ? actor.getEmail() : "SUPPORT", "TICKET_RESOLVED", "TICKET",
+                    saved.getId().toString(), "Resolved ticket " + saved.getTicketNumber(), null);
+        }
+        if (eventPublisherService != null) {
+            Map<String, Object> payload = new HashMap<>();
+            payload.put("ticketId", saved.getId().toString());
+            payload.put("ticketNumber", saved.getTicketNumber());
+            payload.put("title", saved.getTitle());
+            payload.put("requesterId", saved.getRequester().getId().toString());
+            eventPublisherService.publishEvent("TicketResolved", "HELPDESK", payload);
+        }
         return mapTicket(saved, Collections.emptyList());
     }
 
     @Transactional
     public TicketResponse closeTicket(UUID ticketId, CloseTicketRequest request, UUID callerId, boolean isHrAdmin) {
         Ticket ticket = ticketRepository.findById(ticketId)
-                .orElseThrow(() -> new IllegalArgumentException("Ticket not found with ID: " + ticketId));
+                .orElseThrow(() -> new EntityNotFoundException("Ticket not found with ID: " + ticketId));
 
         if (ticket.getStatus() == TicketStatus.CLOSED) {
             throw new IllegalStateException("Ticket " + ticket.getTicketNumber() + " is already CLOSED");
@@ -527,21 +636,30 @@ public class TicketService {
 
         Ticket saved = ticketRepository.save(ticket);
         log.info("Ticket {} CLOSED by user {}", saved.getTicketNumber(), callerId);
+        if (auditLogService != null) {
+            User actor = userRepository.findById(callerId).orElse(null);
+            auditLogService.log(callerId, actor != null ? actor.getEmail() : "USER", "TICKET_CLOSED", "TICKET",
+                    saved.getId().toString(), "Closed ticket " + saved.getTicketNumber(), null);
+        }
         return mapTicket(saved, Collections.emptyList());
     }
 
     @Transactional
     public TicketResponse submitCsat(UUID ticketId, SubmitCsatRequest request, UUID callerId, boolean isHrAdmin) {
         Ticket ticket = ticketRepository.findById(ticketId)
-                .orElseThrow(() -> new IllegalArgumentException("Ticket not found with ID: " + ticketId));
+                .orElseThrow(() -> new EntityNotFoundException("Ticket not found with ID: " + ticketId));
 
         if (ticket.getStatus() != TicketStatus.RESOLVED && ticket.getStatus() != TicketStatus.CLOSED) {
             throw new IllegalStateException("CSAT ratings can only be submitted for RESOLVED or CLOSED tickets");
         }
 
         boolean isRequester = ticket.getRequester().getId().equals(callerId);
-        if (!isRequester && !isHrAdmin) {
-            throw new org.springframework.security.access.AccessDeniedException("Only the ticket requester or HR Admin can submit CSAT feedback");
+        if (!isRequester) {
+            throw new AccessDeniedException("Only the ticket requester can submit CSAT feedback");
+        }
+
+        if (ticket.getCsatSubmittedAt() != null || ticket.getCsatRating() != null) {
+            throw new IllegalStateException("CSAT rating has already been submitted for ticket " + ticket.getTicketNumber());
         }
 
         ticket.setCsatRating(request.getRating());
@@ -559,7 +677,7 @@ public class TicketService {
     @Transactional
     public TicketResponse reopenTicket(UUID ticketId, String reason, UUID callerId, boolean isHrAdmin) {
         Ticket ticket = ticketRepository.findById(ticketId)
-                .orElseThrow(() -> new IllegalArgumentException("Ticket not found with ID: " + ticketId));
+                .orElseThrow(() -> new EntityNotFoundException("Ticket not found with ID: " + ticketId));
 
         if (ticket.getStatus() != TicketStatus.RESOLVED) {
             throw new IllegalStateException("Only RESOLVED tickets can be reopened. Current status: " + ticket.getStatus());
@@ -584,28 +702,44 @@ public class TicketService {
 
         Ticket saved = ticketRepository.save(ticket);
         log.info("Ticket {} REOPENED by user {}", saved.getTicketNumber(), callerId);
+        if (auditLogService != null) {
+            auditLogService.log(callerId, caller != null ? caller.getEmail() : "USER", "TICKET_REOPENED", "TICKET",
+                    saved.getId().toString(), "Reopened ticket " + saved.getTicketNumber(), null);
+        }
         return mapTicket(saved, Collections.emptyList());
     }
 
     @Transactional
     public TicketResponse updateTicketStatus(UUID ticketId, TicketStatus newStatus, UUID callerId, boolean isHrAdmin) {
         Ticket ticket = ticketRepository.findById(ticketId)
-                .orElseThrow(() -> new IllegalArgumentException("Ticket not found with ID: " + ticketId));
+                .orElseThrow(() -> new EntityNotFoundException("Ticket not found with ID: " + ticketId));
 
         if (ticket.getStatus() == TicketStatus.CLOSED) {
             throw new IllegalStateException("Ticket " + ticket.getTicketNumber() + " is CLOSED and cannot be modified");
         }
 
+        boolean isRequester = ticket.getRequester().getId().equals(callerId);
         boolean isAssigned = ticket.getAssignedAgent() != null && ticket.getAssignedAgent().getId().equals(callerId);
         boolean isQueueMember = ticket.getQueue() != null && queueMemberRepository.isAgentActiveInQueue(ticket.getQueue().getId(), callerId);
 
-        if (!isAssigned && !isQueueMember && !isHrAdmin) {
+        if (!isAssigned && !isQueueMember && !isHrAdmin && !(newStatus == TicketStatus.CLOSED && isRequester)) {
             throw new AccessDeniedException("Not authorized to change status for ticket " + ticket.getTicketNumber());
         }
 
         TicketStatus oldStatus = ticket.getStatus();
         if (oldStatus == newStatus) {
             return mapTicket(ticket, Collections.emptyList());
+        }
+
+        Set<TicketStatus> allowedNext = ALLOWED_STATUS_TRANSITIONS.getOrDefault(oldStatus, Collections.emptySet());
+        if (!allowedNext.contains(newStatus)) {
+            throw new IllegalArgumentException(
+                    "Invalid ticket status transition from " + oldStatus + " to " + newStatus
+                            + " for ticket " + ticket.getTicketNumber());
+        }
+
+        if (newStatus == TicketStatus.CLOSED && !isRequester && !isHrAdmin) {
+            throw new AccessDeniedException("Only the ticket requester or HR Admin can close ticket " + ticket.getTicketNumber());
         }
 
         if (newStatus == TicketStatus.PENDING_USER) {
@@ -624,10 +758,31 @@ public class TicketService {
                 ticket.setPausedAt(null);
             }
             ticket.setStatus(newStatus);
+            if (newStatus == TicketStatus.RESOLVED) {
+                ticket.setResolvedAt(OffsetDateTime.now());
+            } else if (newStatus == TicketStatus.CLOSED) {
+                ticket.setClosedAt(OffsetDateTime.now());
+            } else if (oldStatus == TicketStatus.RESOLVED && newStatus == TicketStatus.IN_PROGRESS) {
+                ticket.setResolvedAt(null);
+            }
         }
 
         Ticket saved = ticketRepository.save(ticket);
         log.info("Ticket {} status changed from {} to {} by caller {}", saved.getTicketNumber(), oldStatus, newStatus, callerId);
+        if (auditLogService != null) {
+            User actor = userRepository.findById(callerId).orElse(null);
+            auditLogService.log(callerId, actor != null ? actor.getEmail() : "USER", "TICKET_STATUS_UPDATED", "TICKET",
+                    saved.getId().toString(),
+                    String.format("Changed status of %s from %s to %s", saved.getTicketNumber(), oldStatus, newStatus), null);
+        }
+        if (newStatus == TicketStatus.RESOLVED && eventPublisherService != null) {
+            Map<String, Object> payload = new HashMap<>();
+            payload.put("ticketId", saved.getId().toString());
+            payload.put("ticketNumber", saved.getTicketNumber());
+            payload.put("title", saved.getTitle());
+            payload.put("requesterId", saved.getRequester().getId().toString());
+            eventPublisherService.publishEvent("TicketResolved", "HELPDESK", payload);
+        }
         return mapTicket(saved, Collections.emptyList());
     }
 
@@ -643,7 +798,7 @@ public class TicketService {
     @Transactional
     public TicketAttachmentResponse addAttachment(UUID ticketId, AddAttachmentRequest request, UUID callerId, boolean isHrAdmin, boolean isSupportAgent) {
         Ticket ticket = ticketRepository.findById(ticketId)
-                .orElseThrow(() -> new IllegalArgumentException("Ticket not found with ID: " + ticketId));
+                .orElseThrow(() -> new EntityNotFoundException("Ticket not found with ID: " + ticketId));
 
         // Authorization check: Requester, assigned agent, queue member, or HR Admin
         boolean isRequester = ticket.getRequester().getId().equals(callerId);
@@ -720,7 +875,7 @@ public class TicketService {
     @Transactional
     public TicketAttachmentResponse uploadMultipartAttachment(UUID ticketId, MultipartFile file, UUID commentId, UUID callerId, boolean isHrAdmin, boolean isSupportAgent) throws IOException {
         Ticket ticket = ticketRepository.findById(ticketId)
-                .orElseThrow(() -> new IllegalArgumentException("Ticket not found with ID: " + ticketId));
+                .orElseThrow(() -> new EntityNotFoundException("Ticket not found with ID: " + ticketId));
 
         boolean isRequester = ticket.getRequester().getId().equals(callerId);
         boolean isAssigned = ticket.getAssignedAgent() != null && ticket.getAssignedAgent().getId().equals(callerId);
@@ -803,7 +958,7 @@ public class TicketService {
     public Map.Entry<TicketAttachment, Resource> downloadAttachmentResource(
             UUID ticketId, UUID attachmentId, UUID callerId, boolean isHrAdmin, boolean isSupportAgent) throws IOException {
         Ticket ticket = ticketRepository.findById(ticketId)
-                .orElseThrow(() -> new IllegalArgumentException("Ticket not found with ID: " + ticketId));
+                .orElseThrow(() -> new EntityNotFoundException("Ticket not found with ID: " + ticketId));
 
         boolean isRequester = ticket.getRequester().getId().equals(callerId);
         boolean isAssigned = ticket.getAssignedAgent() != null && ticket.getAssignedAgent().getId().equals(callerId);
@@ -814,20 +969,17 @@ public class TicketService {
         }
 
         TicketAttachment attachment = ticketAttachmentRepository.findById(attachmentId)
-                .orElseThrow(() -> new IllegalArgumentException("Attachment not found with ID: " + attachmentId));
+                .orElseThrow(() -> new EntityNotFoundException("Attachment not found with ID: " + attachmentId));
 
         if (!attachment.getTicket().getId().equals(ticketId)) {
             throw new IllegalArgumentException("Attachment does not belong to specified ticket");
         }
 
         Path filePath = Paths.get(attachment.getFilePath());
-        Resource resource;
-        if (Files.exists(filePath)) {
-            resource = new UrlResource(filePath.toUri());
-        } else {
-            resource = new ByteArrayResource(
-                    ("Placeholder binary content for " + attachment.getFileName()).getBytes(StandardCharsets.UTF_8));
+        if (!Files.exists(filePath) || !Files.isRegularFile(filePath)) {
+            throw new EntityNotFoundException("Attachment file not found for ID: " + attachmentId);
         }
+        Resource resource = new UrlResource(filePath.toUri());
 
         return Map.entry(attachment, resource);
     }
@@ -839,7 +991,7 @@ public class TicketService {
     @Transactional(readOnly = true)
     public List<TicketRoutingHistoryResponse> getTicketRoutingHistory(UUID ticketId, UUID callerId, boolean isHrAdmin, boolean isSupportAgent) {
         Ticket ticket = ticketRepository.findById(ticketId)
-                .orElseThrow(() -> new IllegalArgumentException("Ticket not found with ID: " + ticketId));
+                .orElseThrow(() -> new EntityNotFoundException("Ticket not found with ID: " + ticketId));
 
         boolean isRequester = ticket.getRequester().getId().equals(callerId);
         boolean isAssigned = ticket.getAssignedAgent() != null && ticket.getAssignedAgent().getId().equals(callerId);

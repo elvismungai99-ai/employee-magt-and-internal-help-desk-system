@@ -302,7 +302,13 @@ class Phase1IntegrationTest {
         String newRefreshToken = jsonNode.path("data").path("refreshToken").asText();
         assertThat(newRefreshToken).isNotEqualTo(employeeRefreshToken);
 
-        // Attempting to reuse old refresh token must fail with 401
+        // Age the rotated token past the multi-tab grace window so replay triggers reuse detection -> 401
+        jdbcTemplate.update(
+                "UPDATE identity.refresh_tokens SET revoked_at = NOW() - INTERVAL '30 seconds' WHERE user_id = ? AND revoked_at IS NOT NULL",
+                employeeId
+        );
+
+        // Attempting to reuse old refresh token outside grace window must fail with 401
         mockMvc.perform(post("/api/auth/refresh")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(request)))
@@ -316,8 +322,21 @@ class Phase1IntegrationTest {
     @Order(11)
     @DisplayName("Logout revokes the refresh token")
     void testLogoutRevokesToken() throws Exception {
+        // Acquire a fresh active session (previous test triggered reuse detection revoking earlier tokens)
+        LoginRequest loginRequest = LoginRequest.builder()
+                .email("john.doe@company.com")
+                .password("Password123!")
+                .build();
+        MvcResult loginResult = mockMvc.perform(post("/api/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(loginRequest)))
+                .andExpect(status().isOk())
+                .andReturn();
+        String activeRefreshToken = objectMapper.readTree(loginResult.getResponse().getContentAsString())
+                .path("data").path("refreshToken").asText();
+
         RefreshTokenRequest request = RefreshTokenRequest.builder()
-                .refreshToken(employeeRefreshToken)
+                .refreshToken(activeRefreshToken)
                 .build();
 
         mockMvc.perform(post("/api/auth/logout")
@@ -326,7 +345,7 @@ class Phase1IntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.success").value(true));
 
-        // Using revoked refresh token must fail with 401
+        // Using revoked refresh token must fail with 401 immediately (never eligible for grace window)
         mockMvc.perform(post("/api/auth/refresh")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(request)))
@@ -335,7 +354,7 @@ class Phase1IntegrationTest {
 
     @Test
     @Order(12)
-    @DisplayName("Rate limiting: 5 failed attempts locks out account for 15 minutes (HTTP 429)")
+    @DisplayName("Rate limiting: 5 failed attempts triggers progressive IP+account backoff (HTTP 429)")
     void testLoginRateLimiting() throws Exception {
         String testEmail = "victim@company.com";
         LoginRequest badRequest = LoginRequest.builder()
@@ -352,11 +371,11 @@ class Phase1IntegrationTest {
                     .andExpect(jsonPath("$.message").value("Invalid email or password"));
         }
 
-        // 6th attempt returns 429 Too Many Requests
+        // 6th attempt returns 429 Too Many Requests with initial 5-second exponential backoff
         mockMvc.perform(post("/api/auth/login")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(badRequest)))
                 .andExpect(status().isTooManyRequests())
-                .andExpect(jsonPath("$.message").value("Too many failed login attempts. Please try again in 15 minutes."));
+                .andExpect(jsonPath("$.message").value("Too many failed login attempts from this address. Please try again in 5 seconds."));
     }
 }

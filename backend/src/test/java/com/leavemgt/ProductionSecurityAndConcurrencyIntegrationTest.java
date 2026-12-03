@@ -83,6 +83,9 @@ public class ProductionSecurityAndConcurrencyIntegrationTest {
     private LeaveRequestService leaveRequestService;
 
     @Autowired
+    private com.leavemgt.leave.service.LeaveBalanceService leaveBalanceService;
+
+    @Autowired
     private HolidayService holidayService;
 
     @Autowired
@@ -381,11 +384,57 @@ public class ProductionSecurityAndConcurrencyIntegrationTest {
     @Order(7)
     @DisplayName("Concurrency: Simultaneous leave requests honor Pessimistic Locking and never exceed available balance")
     void test7_ConcurrentLeaveRequestsPreventNegativeBalance() throws Exception {
-        int year = LocalDate.now().getYear();
+        LocalDate baseDate = LocalDate.now().plusDays(50);
+        while (!holidayService.isWorkingDay(baseDate)) {
+            baseDate = baseDate.plusDays(1);
+        }
 
-        // Ensure clean test balance of exactly 3 days for second employee
+        LocalDate req1Start = baseDate;
+        LocalDate req1End = req1Start.plusDays(1);
+        while (holidayService.calculateWorkingDays(req1Start, req1End) != 2) {
+            req1End = req1End.plusDays(1);
+        }
+
+        LocalDate req2Start = req1End.plusDays(5);
+        while (!holidayService.isWorkingDay(req2Start)) {
+            req2Start = req2Start.plusDays(1);
+        }
+        LocalDate req2End = req2Start.plusDays(1);
+        while (holidayService.calculateWorkingDays(req2Start, req2End) != 2) {
+            req2End = req2End.plusDays(1);
+        }
+
+        // Keep both concurrent requests inside a single calendar year so year-split doesn't use two budgets
+        if (req1Start.getYear() != req2End.getYear()) {
+            baseDate = LocalDate.of(req2End.getYear(), 1, 5);
+            while (!holidayService.isWorkingDay(baseDate)) {
+                baseDate = baseDate.plusDays(1);
+            }
+            req1Start = baseDate;
+            req1End = req1Start.plusDays(1);
+            while (holidayService.calculateWorkingDays(req1Start, req1End) != 2) {
+                req1End = req1End.plusDays(1);
+            }
+            req2Start = req1End.plusDays(5);
+            while (!holidayService.isWorkingDay(req2Start)) {
+                req2Start = req2Start.plusDays(1);
+            }
+            req2End = req2Start.plusDays(1);
+            while (holidayService.calculateWorkingDays(req2Start, req2End) != 2) {
+                req2End = req2End.plusDays(1);
+            }
+        }
+
+        final int targetYear = req1Start.getYear();
+
+        // Ensure clean test balance of exactly 3 days for second employee in targetYear
         LeaveBalance balance = leaveBalanceRepository.findByUserIdAndLeaveTypeIdAndYear(
-                secondEmployeeUser.getId(), annualLeaveType.getId(), year).orElseThrow();
+                secondEmployeeUser.getId(), annualLeaveType.getId(), targetYear)
+                .orElseGet(() -> {
+                    leaveBalanceService.initializeBalancesForUser(secondEmployeeUser, targetYear);
+                    return leaveBalanceRepository.findByUserIdAndLeaveTypeIdAndYear(
+                            secondEmployeeUser.getId(), annualLeaveType.getId(), targetYear).orElseThrow();
+                });
         balance.setAccruedDays(new BigDecimal("3.00"));
         balance.setUsedDays(BigDecimal.ZERO);
         balance.setPendingDays(BigDecimal.ZERO);
@@ -399,23 +448,6 @@ public class ProductionSecurityAndConcurrencyIntegrationTest {
 
         AtomicInteger successfulRequests = new AtomicInteger(0);
         AtomicInteger rejectedRequests = new AtomicInteger(0);
-
-        LocalDate baseDate = LocalDate.now().plusDays(50);
-        while (!holidayService.isWorkingDay(baseDate)) {
-            baseDate = baseDate.plusDays(1);
-        }
-
-        LocalDate req1Start = baseDate;
-        LocalDate req1End = req1Start.plusDays(1);
-        while (holidayService.calculateWorkingDays(req1Start, req1End) != 2) {
-            req1End = req1End.plusDays(1);
-        }
-
-        LocalDate req2Start = req1End.plusDays(5);
-        LocalDate req2End = req2Start.plusDays(1);
-        while (holidayService.calculateWorkingDays(req2Start, req2End) != 2) {
-            req2End = req2End.plusDays(1);
-        }
 
         final LocalDate date1S = req1Start;
         final LocalDate date1E = req1End;
@@ -469,7 +501,7 @@ public class ProductionSecurityAndConcurrencyIntegrationTest {
 
         // Verify balance state remained consistent without going negative
         LeaveBalance updatedBalance = leaveBalanceRepository.findByUserIdAndLeaveTypeIdAndYear(
-                secondEmployeeUser.getId(), annualLeaveType.getId(), year).orElseThrow();
+                secondEmployeeUser.getId(), annualLeaveType.getId(), targetYear).orElseThrow();
         BigDecimal availableDays = updatedBalance.getAccruedDays()
                 .subtract(updatedBalance.getUsedDays())
                 .subtract(updatedBalance.getPendingDays());

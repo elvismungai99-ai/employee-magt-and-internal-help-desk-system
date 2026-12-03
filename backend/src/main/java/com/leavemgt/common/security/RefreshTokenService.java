@@ -116,6 +116,7 @@ public class RefreshTokenService {
         if (tokenOpt.isPresent()) {
             RefreshToken token = tokenOpt.get();
             token.setRevokedAt(OffsetDateTime.now());
+            token.setReplacedByTokenHash(null);
             refreshTokenRepository.save(token);
             return true;
         }

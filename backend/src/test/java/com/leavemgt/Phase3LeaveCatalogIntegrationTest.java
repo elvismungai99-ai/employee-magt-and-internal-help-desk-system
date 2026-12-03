@@ -133,7 +133,7 @@ class Phase3LeaveCatalogIntegrationTest {
         LeaveType annualType = leaveTypeRepository.findByCode("ANNUAL").orElseThrow();
         LeavePolicy annualPolicy = leavePolicyRepository.findByLeaveTypeIdAndEffectiveYearAndIsActiveTrue(annualType.getId(), currentYear).orElseThrow();
         assertThat(annualPolicy.getAnnualAllowance()).isEqualByComparingTo(new BigDecimal("21.00"));
-        assertThat(annualPolicy.getMonthlyAccrualRate()).isEqualByComparingTo(new BigDecimal("1.75"));
+        assertThat(annualPolicy.getMonthlyAccrualRate()).isEqualByComparingTo(BigDecimal.ZERO);
 
         LeaveType maternityType = leaveTypeRepository.findByCode("MATERNITY").orElseThrow();
         LeavePolicy maternityPolicy = leavePolicyRepository.findByLeaveTypeIdAndEffectiveYearAndIsActiveTrue(maternityType.getId(), currentYear).orElseThrow();

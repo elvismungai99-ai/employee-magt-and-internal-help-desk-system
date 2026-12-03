@@ -473,6 +473,13 @@ class FunctionalBugsRegressionTest {
         oldToken.setRevokedAt(OffsetDateTime.now().minusSeconds(60));
         assertThat(rts.validateRefreshToken("tab1-raw-token")).isEmpty();
         verify(refreshRepo).revokeAllActiveByUserId(eq(employee.getId()), any());
+
+        // Explicit logout clears replacedByTokenHash so even a recently rotated token cannot reuse grace window
+        oldToken.setRevokedAt(OffsetDateTime.now().minusSeconds(2));
+        oldToken.setReplacedByTokenHash("replacement-hash");
+        assertThat(rts.revokeToken("tab1-raw-token")).isTrue();
+        assertThat(oldToken.getReplacedByTokenHash()).isNull();
+        assertThat(rts.validateRefreshToken("tab1-raw-token")).isEmpty();
     }
 
     @Test
